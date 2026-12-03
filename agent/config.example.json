@@ -1,0 +1,10 @@
+{
+  "agent_id": "deb-ejemplo",
+  "secret": "lo-genera: python manage.py add-agent deb-ejemplo",
+  "server_url": "https://<IP-del-servidor>:8443",
+  "ca_cert": "ca.crt",
+  "log_file": "/var/log/auth.log",
+  "ollama_url": "http://localhost:11434",
+  "model": "qwen2.5:3b",
+  "heartbeat_seconds": 30
+}

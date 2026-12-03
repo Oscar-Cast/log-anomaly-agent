@@ -1,0 +1,12 @@
+# Secretos del servidor central: nunca subirlos
+server/certs/*.key
+server/agent_keys.json
+server/alerts.db
+# Config real de cada agente (lleva su secreto)
+agent/config.json
+agent/spool.jsonl
+.venv/
+__pycache__/
+# Paquetes para el equipo (llevan claves secretas)
+entregas/
+.claude/

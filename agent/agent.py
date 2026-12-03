@@ -1,0 +1,277 @@
+"""Agente local de detección de anomalías en logs (Edge AI con Ollama).
+
+Flujo:
+  1. Lee nuevas líneas de un archivo de log (tail -f).
+  2. Prefiltro barato (regex): descarta líneas claramente rutinarias para no
+     gastar GPU/CPU en cada línea.
+  3. Las líneas restantes se envían a un LLM cuantizado local (Ollama) que
+     responde con JSON estructurado: {anomaly, severity, category, reason}.
+  4. Si es anómala, se firma (HMAC) y se envía al servidor central.
+     Si el servidor no está disponible, la alerta queda en una cola en disco
+     (spool) y se reintenta.
+  5. En paralelo, cada `heartbeat_seconds` envía un latido firmado. Si el
+     servidor deja de recibirlo, registra una alerta (agente detenido o caído).
+
+Uso:
+  python agent.py --config config.json
+  python agent.py --config config.json --mock    # sin Ollama (heurística simple)
+  python agent.py --config config.json --mode llm  # solo LLM, sin cascada de reglas
+Por defecto se usa --mode cascade: reglas primero y LLM solo para lo que no coincida.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import re
+import socket
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import requests
+
+SYSTEM_PROMPT = """Eres un analista de seguridad (SOC). Recibes UNA línea de log de un equipo Linux/Windows.
+Decide si es una anomalía de seguridad (intento de fuerza bruta, escalada de privilegios,
+acceso no autorizado, cambios en cuentas, borrado/alteración de logs, ejecución sospechosa, etc.)
+o actividad rutinaria. Responde SOLO con JSON."""
+
+JSON_SCHEMA = {
+    "type": "object",
+    # Orden importante: el modelo genera el JSON en este orden, así que primero
+    # razona (reason, category) y después decide (anomaly, severity). Con
+    # "anomaly" primero, llama3.2:3b decidía antes de razonar y siempre daba false.
+    "properties": {
+        "reason": {"type": "string"},
+        "category": {"type": "string"},
+        "anomaly": {"type": "boolean"},
+        "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+    },
+    "required": ["reason", "category", "anomaly", "severity"],
+}
+
+# Líneas que casi nunca merecen análisis del LLM (ajustar según el entorno).
+ROUTINE = re.compile(r"(CRON\[|session (opened|closed) for user root by \(uid=0\)|systemd\[1\]: (Started|Stopped))")
+# Reglas para el modo mock y el primer paso de la cascada: (patrón, severidad, categoría).
+# Ordenadas de más a menos grave: si una línea coincide con varias, gana la primera.
+RULES = [(re.compile(p, re.I), sev, cat) for p, sev, cat in [
+    (r"rm -rf /var/log|history -c",               "critical", "borrado de logs"),
+    (r"nc -e|/dev/tcp/",                          "critical", "shell remota"),
+    (r"useradd.*UID=0\b",                         "critical", "cuenta con privilegios de root"),
+    # Archivos de credenciales/privilegios que quedan escribibles por todos o cambian de dueño.
+    (r"(chmod\s+(-\w+\s+)*(777|666|[ao]\+w)|chown\s+(-\w+\s+)*\S+)\s+/etc/(shadow|gshadow|passwd|sudoers)\b",
+                                                  "critical", "permisos en archivo sensible"),
+    (r"sudo:.*(NOT in sudoers|incorrect password)", "high",   "escalada de privilegios"),
+    (r"useradd|usermod|passwd\[",                 "high",     "cambio de cuentas"),
+    (r"chmod 777",                                "medium",   "permisos inseguros"),
+    (r"Failed password|authentication failure|invalid user", "medium", "fuerza bruta"),
+]]
+
+
+def load_config(path):
+    cfg = json.loads(Path(path).read_text())
+    cfg.setdefault("agent_id", socket.gethostname())
+    cfg.setdefault("ollama_url", "http://localhost:11434")
+    cfg.setdefault("model", "qwen2.5:3b")  # mejor en eval/: F1 0.889 solo, 0.947 en cascada
+    cfg.setdefault("spool_file", "spool.jsonl")
+    cfg.setdefault("poll_seconds", 1.0)
+    cfg.setdefault("verify_tls", True)
+    cfg.setdefault("heartbeat_seconds", 30)
+    base = Path(path).resolve().parent
+    if cfg.get("ca_cert"):
+        # Confiar solo en la CA del proyecto (ruta relativa al config.json).
+        ca = Path(cfg["ca_cert"])
+        ca = ca if ca.is_absolute() else base / ca
+        if not ca.exists():
+            raise SystemExit(f"No existe ca_cert: {ca}")
+        cfg["verify_tls"] = str(ca)
+    spool = Path(cfg["spool_file"])
+    cfg["spool_file"] = str(spool if spool.is_absolute() else base / spool)
+    if cfg["server_url"].startswith("http://") and "localhost" not in cfg["server_url"]:
+        print("AVISO: server_url usa http://; las alertas viajarán sin cifrar.")
+    return cfg
+
+
+def analyze_with_ollama(cfg, line):
+    r = requests.post(
+        f"{cfg['ollama_url']}/api/chat",
+        json={
+            "model": cfg["model"],
+            "stream": False,
+            "format": JSON_SCHEMA,
+            "options": {"temperature": 0},
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": line},
+            ],
+        },
+        timeout=60,
+    )
+    r.raise_for_status()
+    return json.loads(r.json()["message"]["content"])
+
+
+def analyze_mock(cfg, line):
+    for rx, severity, category in RULES:
+        hit = rx.search(line)
+        if hit:
+            return {
+                "anomaly": True,
+                "severity": severity,
+                "category": category,
+                "reason": f"Coincide con patrón sospechoso: {hit.group(0)}",
+            }
+    return {"anomaly": False, "severity": "low", "category": "routine", "reason": "Sin patrón sospechoso"}
+
+
+def analyze_cascade(cfg, line):
+    """Reglas primero; el LLM solo analiza lo que las reglas no reconocen.
+
+    En el benchmark (eval/) mock+qwen2.5:3b dio F1 0.947 contra 0.889 de qwen solo,
+    con latencia media de 2.05 s contra 3.19 s. Además, si Ollama está caído,
+    los ataques conocidos siguen generando alerta.
+    """
+    v = analyze_mock(cfg, line)
+    return v if v["anomaly"] else analyze_with_ollama(cfg, line)
+
+
+ANALYZERS = {"cascade": analyze_cascade, "llm": analyze_with_ollama, "mock": analyze_mock}
+
+
+def sign(secret, timestamp, body):
+    return hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+
+SPOOL_LOCK = threading.Lock()  # el hilo de latidos y el principal comparten el spool
+
+
+def signed_post(cfg, path, payload):
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    ts = str(time.time())
+    r = requests.post(
+        f"{cfg['server_url']}{path}",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Agent-Id": cfg["agent_id"],
+            "X-Timestamp": ts,
+            "X-Signature": sign(cfg["secret"], ts, body),
+        },
+        timeout=10,
+        verify=cfg["verify_tls"],
+    )
+    r.raise_for_status()
+    return r
+
+
+def send_alert(cfg, alert):
+    signed_post(cfg, "/api/alerts", alert)
+
+
+def flush_spool(cfg):
+    with SPOOL_LOCK:
+        spool = Path(cfg["spool_file"])
+        if not spool.exists():
+            return
+        pending = [json.loads(l) for l in spool.read_text(encoding="utf-8").splitlines() if l.strip()]
+        if not pending:
+            return
+        remaining = []
+        for alert in pending:
+            try:
+                send_alert(cfg, alert)
+            except requests.RequestException:
+                remaining.append(alert)
+        spool.write_text("".join(json.dumps(a, ensure_ascii=False) + "\n" for a in remaining),
+                         encoding="utf-8")
+        if len(remaining) < len(pending):
+            print(f"[spool] {len(pending) - len(remaining)} alertas pendientes enviadas")
+
+
+def deliver(cfg, alert):
+    try:
+        send_alert(cfg, alert)
+        print(f"[ALERTA enviada] {alert['severity']} {alert['category']}: {alert['reason']}")
+    except requests.RequestException as e:
+        print(f"[servidor no disponible: {e.__class__.__name__}] alerta guardada en spool")
+        with SPOOL_LOCK, open(cfg["spool_file"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(alert, ensure_ascii=False) + "\n")
+
+
+def heartbeat_loop(cfg, mode, host):
+    """Latido periódico; de paso reintenta el spool aunque no lleguen líneas nuevas."""
+    online = None
+    while True:
+        try:
+            signed_post(cfg, "/api/heartbeat", {
+                "host": host, "mode": mode, "model": cfg["model"],
+                "log_file": cfg["log_file"], "sent_at": time.time(),
+            })
+            if online is not True:
+                print(f"[latido] conectado con {cfg['server_url']}")
+            online = True
+            flush_spool(cfg)
+        except requests.RequestException as e:
+            if online is not False:
+                print(f"[latido] servidor no disponible ({e.__class__.__name__}); reintentando")
+            online = False
+        except Exception as e:  # nunca dejar morir el hilo de latidos
+            print(f"[latido] error inesperado: {e}")
+        time.sleep(cfg["heartbeat_seconds"])
+
+
+def follow(path, poll, from_start=False):
+    with open(path, "r", errors="replace") as f:
+        if not from_start:
+            f.seek(0, 2)
+        while True:
+            line = f.readline()
+            if line:
+                yield line.rstrip("\n")
+            else:
+                time.sleep(poll)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.json")
+    ap.add_argument("--mode", choices=list(ANALYZERS), default="cascade",
+                    help="cascade (por defecto): reglas y luego LLM; llm: solo LLM; mock: solo reglas")
+    ap.add_argument("--mock", action="store_true", help="atajo de --mode mock (sin Ollama)")
+    ap.add_argument("--from-start", action="store_true", help="leer el log desde el inicio")
+    args = ap.parse_args()
+    mode = "mock" if args.mock else args.mode
+
+    cfg = load_config(args.config)
+    analyze = ANALYZERS[mode]
+    host = socket.gethostname()
+    desc = "mock" if mode == "mock" else f"{mode}, {cfg['model']}"
+    print(f"Agente '{cfg['agent_id']}' vigilando {cfg['log_file']} ({desc})")
+
+    if cfg["heartbeat_seconds"] > 0:
+        threading.Thread(target=heartbeat_loop, args=(cfg, mode, host), daemon=True).start()
+    else:
+        flush_spool(cfg)
+
+    for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start):
+        if not line.strip() or ROUTINE.search(line):
+            continue
+        try:
+            verdict = analyze(cfg, line)
+        except Exception as e:  # Ollama caído, JSON inválido, etc.
+            print(f"[error de análisis] {e}")
+            continue
+        if verdict.get("anomaly"):
+            deliver(cfg, {
+                "nonce": uuid.uuid4().hex,
+                "host": host,
+                "event_time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "severity": verdict["severity"],
+                "category": verdict["category"],
+                "reason": verdict["reason"],
+                "log_line": line,
+            })
+
+
+if __name__ == "__main__":
+    main()
