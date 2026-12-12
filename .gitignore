@@ -1,5 +1,6 @@
 # Secretos del servidor central: nunca subirlos
 server/certs/*.key
+server/certs/*.crt
 server/agent_keys.json
 server/alerts.db
 # Config real de cada agente (lleva su secreto)
