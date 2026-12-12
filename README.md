@@ -17,6 +17,7 @@
 ```
 
 Documentación del diseño:
+[`docs/propuesta.md`](docs/propuesta.md) (propuesta del foro y qué falta cumplir) ·
 [`docs/protocolo.md`](docs/protocolo.md) (formatos de mensajes, criticidad, CRUD y diagramas de secuencia) ·
 [`docs/decisiones.md`](docs/decisiones.md) (por qué el proyecto es así) ·
 [`docs/asesoria.md`](docs/asesoria.md) (puntos de la asesoría y dónde quedaron) ·
