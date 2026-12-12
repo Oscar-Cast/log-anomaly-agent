@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import re
 import socket
 import threading
@@ -229,7 +230,7 @@ def heartbeat_loop(cfg, mode, host):
             print(f"[latido] error inesperado: {e}")
         time.sleep(cfg["heartbeat_seconds"])
 
-
+"""
 def follow(path, poll, from_start=False):
     with open(path, "r", errors="replace") as f:
         if not from_start:
@@ -240,6 +241,67 @@ def follow(path, poll, from_start=False):
                 yield line.rstrip("\n")
             else:
                 time.sleep(poll)
+"""
+
+
+#modificacipn reciente -honey
+
+def _abrir(path, poll):
+    """Abre el log; si todavía no existe, espera a que aparezca."""
+    while True:
+        try:
+            f = open(path, "r", errors="replace")
+            s = os.fstat(f.fileno())
+            return f, (s.st_dev, s.st_ino)
+        except FileNotFoundError:
+            time.sleep(poll)
+
+
+def follow(path, poll, from_start=False, on_tamper=None):
+    """Lee las líneas nuevas de un log (como tail -f) y vigila que no lo manipulen.
+
+    Un atacante puede vaciar el log (truncate), borrarlo o reemplazarlo. Con un
+    tail -f simple el agente se quedaría leyendo en la posición vieja y dejaría de
+    ver líneas nuevas sin darse cuenta. Aquí, cuando no hay líneas nuevas:
+      * si el archivo quedó más chico que la posición de lectura -> truncado (critical),
+        se vuelve a leer desde el inicio;
+      * si ya no existe o es otro archivo (otro inode) -> eliminado o reemplazado/rotado (high),
+        primero se leen las líneas que quedaban en el archivo viejo y luego se abre el nuevo.
+    on_tamper(severidad, detalle) se llama en cada caso para que el agente envíe la alerta.
+    """
+    def avisar(severidad, detalle):
+        if on_tamper:
+            on_tamper(severidad, detalle)
+
+    f, ident = _abrir(path, poll)
+    if not from_start:
+        f.seek(0, 2)
+    while True:
+        line = f.readline()
+        if line:
+            yield line.rstrip("\n")
+            continue
+        # Sin líneas nuevas: ¿le hicieron algo al archivo?
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            st = None
+        if st is None or (st.st_dev, st.st_ino) != ident:
+            for resto in f:  # lo que alcanzó a escribirse antes del cambio
+                yield resto.rstrip("\n")
+            f.close()
+            avisar("high", f"{path} fue eliminado" if st is None
+                   else f"{path} fue reemplazado o rotado")
+            f, ident = _abrir(path, poll)  # el archivo nuevo se lee completo
+            continue
+        posicion = f.tell()
+        if st.st_size < posicion:
+            avisar("critical", f"{path} fue truncado (de {posicion} a {st.st_size} bytes)")
+            f.seek(0)
+            continue
+        time.sleep(poll)
+
+
 
 
 def main():
@@ -263,7 +325,21 @@ def main():
     else:
         flush_spool(cfg)
 
-    for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start):
+
+    def alerta_manipulacion(severidad, detalle):
+        print(f"[LOG MANIPULADO] {severidad}: {detalle}")
+        deliver(cfg, {
+            "nonce": uuid.uuid4().hex,
+            "host": host,
+            "event_time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "severity": severidad,
+            "category": "log manipulado",
+            "reason": detalle,
+            "log_line": "(evento del propio archivo de log)",
+        })
+
+
+    for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start, alerta_manipulacion):
         if not line.strip() or ROUTINE.search(line):
             continue
         try:
