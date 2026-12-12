@@ -2,3 +2,4 @@ fastapi
 uvicorn
 requests
 cryptography  # solo el servidor (manage.py); los agentes solo necesitan requests
+ttkbootstrap  # solo el panel del servidor (panel_gui.py)

@@ -165,7 +165,12 @@ def signed_post(cfg, path, payload):
 
 
 def send_alert(cfg, alert):
-    signed_post(cfg, "/api/alerts", alert)
+    """Envía la alerta. El servidor responde cómo la registró (docs/protocolo.md)."""
+    r = signed_post(cfg, "/api/alerts", alert)
+    try:
+        return r.json()
+    except ValueError:
+        return {}
 
 
 def flush_spool(cfg):
@@ -190,8 +195,13 @@ def flush_spool(cfg):
 
 def deliver(cfg, alert):
     try:
-        send_alert(cfg, alert)
+        resp = send_alert(cfg, alert)
         print(f"[ALERTA enviada] {alert['severity']} {alert['category']}: {alert['reason']}")
+        final = resp.get("severity")
+        if resp.get("escalated") or (final and final != alert["severity"]):
+            # El servidor subió la criticidad (catálogo o escalado por repetición).
+            print(f"  -> servidor la registró como #{resp.get('alert_id')} {final}"
+                  f"{' (ESCALADA)' if resp.get('escalated') else ''}")
     except requests.RequestException as e:
         print(f"[servidor no disponible: {e.__class__.__name__}] alerta guardada en spool")
         with SPOOL_LOCK, open(cfg["spool_file"], "a", encoding="utf-8") as f:

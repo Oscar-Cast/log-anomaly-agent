@@ -7,13 +7,19 @@
 ┌───────────────────────────────────────┐   HTTPS + HMAC   ┌───────────────────────┐
 │ /var/log/auth.log ──► agent.py        │ ───────────────► │ FastAPI  /api/alerts  │
 │                        │ prefiltro    │  solo ALERTAS    │  verifica firma       │
-│                        ▼ regex        │  (JSON)          │  guarda en SQLite     │
-│                     Ollama (LLM local)│                  │  GET /api/alerts      │
-│                        │ JSON         │                  └───────────────────────┘
-│                        ▼              │
-│          cola local (spool) si falla  │
-└───────────────────────────────────────┘
+│                        ▼ regex        │  (JSON)          │  decide criticidad    │
+│                     Ollama (LLM local)│ ◄─────────────── │  guarda en SQLite     │
+│                        │ JSON         │  id + criticidad └──────────┬────────────┘
+│                        ▼              │                             │ HTTPS
+│          cola local (spool) si falla  │                  ┌──────────▼────────────┐
+└───────────────────────────────────────┘                  │ panel_gui.py (admin)  │
+                                                           └───────────────────────┘
 ```
+
+Documentación del diseño:
+[`docs/protocolo.md`](docs/protocolo.md) (formatos de mensajes, criticidad, CRUD y diagramas de secuencia) ·
+[`docs/decisiones.md`](docs/decisiones.md) (por qué el proyecto es así) ·
+[`docs/asesoria.md`](docs/asesoria.md) (puntos de la asesoría y dónde quedaron).
 
 Ideas clave de la propuesta y dónde viven en el código:
 
@@ -53,8 +59,25 @@ New-NetFirewallRule -DisplayName "Log anomaly server 8443" -Direction Inbound -P
   -LocalPort 8443 -RemoteAddress LocalSubnet -Profile Any -Action Allow
 ```
 
-Ver alertas y estado de los agentes (solo desde la laptop del servidor; desde otra máquina hace
-falta la cabecera `X-Admin-Token` con el valor de la variable `ADMIN_TOKEN`):
+### Panel (interfaz gráfica)
+
+Con `server.py` corriendo, en otra terminal de la misma laptop:
+
+```powershell
+pip install ttkbootstrap
+python panel_gui.py
+```
+
+Tiene tres pestañas: **Alertas** (coloreadas por criticidad; se cambia el estado a en revisión,
+resuelta o falso positivo, y se exporta a CSV), **Agentes** (en línea o sin latido) y **Tipos de
+alerta** (CRUD del catálogo que fija la criticidad mínima de cada categoría). Se actualiza cada 5 s.
+
+El servidor decide la criticidad final de cada alerta: nunca es menor que la del catálogo, y sube un
+nivel si llegan 5 alertas iguales del mismo equipo en 2 min (`ESCALATE_COUNT`, `ESCALATE_WINDOW`).
+Detalles en [`docs/protocolo.md`](docs/protocolo.md).
+
+Sin interfaz, las mismas consultas desde la terminal (solo desde la laptop del servidor; desde otra
+máquina hace falta la cabecera `X-Admin-Token` con el valor de la variable `ADMIN_TOKEN`):
 
 ```powershell
 python -c "import requests; print(requests.get('https://127.0.0.1:8443/api/alerts', verify='certs/ca.crt').json())"
@@ -103,8 +126,8 @@ y se envían con el primer latido que llegue.
 3. **Windows / Event Viewer**: añadir una fuente de eventos (`wevtutil` o `pywin32`) además de archivos de log.
 4. **Contexto por ventana**: en vez de una línea, enviar ventanas de N líneas o agrupar por IP para detectar
    fuerza bruta (el LLM ve el patrón, no el evento aislado).
-5. **Panel web** sencillo para el servidor y **deduplicación/agrupación** de alertas (la saturación de alertas
-   es parte del problema planteado).
+5. ~~**Panel**~~ (`panel_gui.py`) y ~~**escalado**~~ de alertas repetidas: hechos. Falta agrupar las repetidas
+   en un solo incidente (la saturación de alertas es parte del problema planteado).
 6. **Servicio systemd** para el agente y rotación de logs.
 7. **Seguridad**: ~~claves por agente~~ y ~~límite de body~~ hechos (`manage.py add-agent --rotate`);
    falta rate limiting.

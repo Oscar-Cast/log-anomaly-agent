@@ -12,9 +12,13 @@ Registrar agentes:       python manage.py add-agent <agent_id>
 Ejecutar:                python server.py            (HTTPS en 0.0.0.0:8443)
 Prueba local sin TLS:    python server.py --insecure
 
-Lectura de alertas (GET /api/alerts, /api/agents): solo desde esta misma
-máquina, o desde otra con la cabecera X-Admin-Token = variable ADMIN_TOKEN.
-Así ni la Kali ni nadie en el hotspot puede ver qué se ha detectado.
+Lectura y administración (alertas, agentes, catálogo de tipos de alerta):
+solo desde esta misma máquina, o desde otra con la cabecera
+X-Admin-Token = variable ADMIN_TOKEN. Así ni la Kali ni nadie en el hotspot
+puede ver qué se ha detectado. La interfaz gráfica es panel_gui.py.
+
+Formatos de mensajes, códigos de error y diagramas de secuencia:
+docs/protocolo.md
 """
 import argparse
 import asyncio
@@ -41,6 +45,31 @@ MAX_BODY_BYTES = 64 * 1024  # una alerta es una línea de log, no un archivo
 # Sin latido durante este tiempo => alerta. Los agentes laten cada 30 s por defecto.
 HEARTBEAT_TIMEOUT = float(os.environ.get("HEARTBEAT_TIMEOUT", "90"))
 MONITOR_EVERY = 10
+
+# ---- grado de criticidad (docs/protocolo.md, sección "Criticidad")
+SEVERITIES = ["low", "medium", "high", "critical"]
+LEVEL = {s: i + 1 for i, s in enumerate(SEVERITIES)}   # low=1 ... critical=4
+# Escalado: muchas alertas iguales de un mismo equipo en poco tiempo valen más
+# que cada una por separado (p. ej. 5 "fuerza bruta" en 2 min = ataque en curso).
+ESCALATE_COUNT = int(os.environ.get("ESCALATE_COUNT", "5"))
+ESCALATE_WINDOW = float(os.environ.get("ESCALATE_WINDOW", "120"))
+# Ciclo de vida de una alerta. La alerta en sí no se edita ni se borra
+# (evidencia forense); solo cambia su estado de atención.
+STATUSES = ["nueva", "en revisión", "resuelta", "falso positivo"]
+# Catálogo inicial de tipos de alerta: las categorías de las reglas del agente
+# (agent/agent.py, RULES) y las que genera el propio servidor.
+DEFAULT_TYPES = [
+    ("borrado de logs", "critical", "Borrado de logs o del historial de comandos para ocultar actividad."),
+    ("shell remota", "critical", "Conexión inversa (nc -e, /dev/tcp) que da control remoto al atacante."),
+    ("cuenta con privilegios de root", "critical", "Creación de una cuenta con UID 0."),
+    ("permisos en archivo sensible", "critical", "chmod/chown sobre /etc/shadow, passwd o sudoers."),
+    ("escalada de privilegios", "high", "Uso de sudo no autorizado o con contraseña incorrecta."),
+    ("cambio de cuentas", "high", "Alta o modificación de usuarios y contraseñas."),
+    ("permisos inseguros", "medium", "Archivos con permisos 777."),
+    ("fuerza bruta", "medium", "Intentos de acceso fallidos o con usuarios inexistentes."),
+    ("agente sin latido", "high", "El servidor dejó de recibir latidos de un agente."),
+    ("agente reconectado", "medium", "Un agente que estaba sin latido volvió a conectarse."),
+]
 
 log = logging.getLogger("servidor")
 STARTED_AT = time.time()
@@ -101,19 +130,76 @@ def init_db():
                 info TEXT
             )"""
         )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS alert_types (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                severity TEXT NOT NULL,
+                description TEXT
+            )"""
+        )
+        # Migración: bases creadas antes de existir estas columnas.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)")}
+        for name, ddl in [
+            ("agent_severity", "TEXT"),          # lo que dijo el agente, antes de decidir
+            ("escalated", "INTEGER DEFAULT 0"),
+            ("status", "TEXT DEFAULT 'nueva'"),
+            ("notes", "TEXT"),
+            ("updated_at", "REAL"),
+        ]:
+            if name not in cols:
+                conn.execute(f"ALTER TABLE alerts ADD COLUMN {name} {ddl}")
+        conn.execute("UPDATE alerts SET status = 'nueva' WHERE status IS NULL")
+        if conn.execute("SELECT COUNT(*) FROM alert_types").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO alert_types (category, severity, description) VALUES (?,?,?)",
+                DEFAULT_TYPES)
         conn.commit()
 
 
+def decide_severity(conn, agent_id, category, agent_severity, now):
+    """Toma de decisiones del servidor sobre la criticidad final de una alerta.
+
+    1. Piso del catálogo: si la categoría está en alert_types, la alerta vale al
+       menos la criticidad registrada ahí (un LLM puede subestimar un ataque).
+    2. Escalado: con ESCALATE_COUNT o más alertas de la misma categoría y el
+       mismo agente en ESCALATE_WINDOW segundos (contando esta), sube un nivel.
+    Devuelve (criticidad_final, escalada?).
+    """
+    level = LEVEL.get(agent_severity, 1)
+    row = conn.execute("SELECT severity FROM alert_types WHERE category = ?",
+                       (category or "",)).fetchone()
+    if row:
+        level = max(level, LEVEL.get(row["severity"], 1))
+    recent = conn.execute(
+        "SELECT COUNT(*) FROM alerts WHERE agent_id = ? AND category = ? AND received_at >= ?",
+        (agent_id, category, now - ESCALATE_WINDOW)).fetchone()[0]
+    escalated = recent + 1 >= ESCALATE_COUNT and level < LEVEL["critical"]
+    if escalated:
+        level += 1
+    return SEVERITIES[level - 1], escalated
+
+
 def insert_alert(conn, agent_id, alert):
-    conn.execute(
+    """Guarda la alerta aplicando la decisión de criticidad. Devuelve (id, criticidad, escalada)."""
+    now = time.time()
+    severity, escalated = decide_severity(conn, agent_id, alert.get("category"),
+                                          alert.get("severity"), now)
+    reason = alert.get("reason")
+    if escalated:
+        reason = (f"{reason} [ESCALADA: {ESCALATE_COUNT}+ alertas de esta categoría "
+                  f"en {ESCALATE_WINDOW:.0f} s]")
+    cur = conn.execute(
         """INSERT INTO alerts (received_at, agent_id, host, event_time, severity,
-           category, reason, log_line, nonce) VALUES (?,?,?,?,?,?,?,?,?)""",
+           category, reason, log_line, nonce, agent_severity, escalated, status)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,'nueva')""",
         (
-            time.time(), agent_id, alert.get("host"), alert.get("event_time"),
-            alert.get("severity"), alert.get("category"), alert.get("reason"),
-            alert.get("log_line"), alert.get("nonce"),
+            now, agent_id, alert.get("host"), alert.get("event_time"),
+            severity, alert.get("category"), reason,
+            alert.get("log_line"), alert.get("nonce"), alert.get("severity"), int(escalated),
         ),
     )
+    return cur.lastrowid, severity, escalated
 
 
 def server_alert(conn, agent_id, host, severity, category, reason):
@@ -212,13 +298,43 @@ async def verified_body(request: Request, agent_id: str, timestamp: str, signatu
 
 
 def require_reader(request: Request, token: str | None):
-    """Lectura solo desde esta máquina o con el token de administración."""
+    """Lectura y administración solo desde esta máquina o con el token de administración."""
     client = request.client.host if request.client else ""
     if client in ("127.0.0.1", "::1", "localhost", "testclient"):
         return
     if ADMIN_TOKEN and token and hmac.compare_digest(token, ADMIN_TOKEN):
         return
     raise HTTPException(403, "lectura permitida solo desde el servidor o con X-Admin-Token")
+
+
+def validate_alert(alert: dict):
+    """Formato de una alerta (docs/protocolo.md). 422 si no cumple."""
+    for field in ("nonce", "severity", "category", "reason"):
+        if not isinstance(alert.get(field), str) or not alert[field].strip():
+            raise HTTPException(422, f"falta el campo '{field}' o no es texto")
+    if alert["severity"] not in LEVEL:
+        raise HTTPException(422, f"severity debe ser una de {SEVERITIES}")
+
+
+async def admin_json(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON inválido")
+    if not isinstance(data, dict):
+        raise HTTPException(400, "se esperaba un objeto JSON")
+    return data
+
+
+def validate_type(data: dict) -> tuple:
+    category = str(data.get("category") or "").strip()
+    severity = str(data.get("severity") or "").strip()
+    description = str(data.get("description") or "").strip()
+    if not category:
+        raise HTTPException(422, "la categoría no puede estar vacía")
+    if severity not in LEVEL:
+        raise HTTPException(422, f"severity debe ser una de {SEVERITIES}")
+    return category, severity, description
 
 
 # ---------------------------------------------------------------- endpoints
@@ -231,16 +347,18 @@ async def receive_alert(
     x_signature: str = Header(...),
 ):
     alert = await verified_body(request, x_agent_id, x_timestamp, x_signature)
+    validate_alert(alert)
     try:
         with closing(db()) as conn:
-            insert_alert(conn, x_agent_id, alert)
+            alert_id, severity, escalated = insert_alert(conn, x_agent_id, alert)
             conn.commit()
     except sqlite3.IntegrityError:
         # mismo nonce: reintento del agente o replay -> idempotente
         return {"status": "duplicate"}
-    log.info("[alerta] %s %s %s: %s", x_agent_id, alert.get("severity"),
-             alert.get("category"), alert.get("reason"))
-    return {"status": "stored"}
+    log.info("[alerta #%s] %s %s%s %s: %s", alert_id, x_agent_id, severity,
+             " (ESCALADA)" if escalated else "", alert.get("category"), alert.get("reason"))
+    # La respuesta le dice al agente cómo quedó registrada (criticidad decidida por el servidor).
+    return {"status": "stored", "alert_id": alert_id, "severity": severity, "escalated": escalated}
 
 
 @app.post("/api/heartbeat")
@@ -281,17 +399,101 @@ async def heartbeat(
 
 @app.get("/api/alerts")
 def list_alerts(request: Request, limit: int = 50, severity: str | None = None,
-                x_admin_token: str | None = Header(None)):
+                status: str | None = None, x_admin_token: str | None = Header(None)):
     require_reader(request, x_admin_token)
-    q = "SELECT * FROM alerts"
-    params: list = []
+    where, params = [], []
     if severity:
-        q += " WHERE severity = ?"
+        where.append("severity = ?")
         params.append(severity)
+    if status:
+        where.append("status = ?")
+        params.append(status)
+    q = "SELECT * FROM alerts" + (" WHERE " + " AND ".join(where) if where else "")
     q += " ORDER BY id DESC LIMIT ?"
-    params.append(max(1, min(limit, 500)))
+    params.append(max(1, min(limit, 1000)))
     with closing(db()) as conn:
         return [dict(r) for r in conn.execute(q, params)]
+
+
+@app.patch("/api/alerts/{alert_id}")
+async def update_alert(alert_id: int, request: Request, x_admin_token: str | None = Header(None)):
+    """Solo cambia el estado de atención y las notas; el contenido de la alerta no se toca."""
+    require_reader(request, x_admin_token)
+    data = await admin_json(request)
+    status = data.get("status")
+    if status not in STATUSES:
+        raise HTTPException(422, f"status debe ser uno de {STATUSES}")
+    notes = str(data.get("notes") or "").strip() or None
+    with closing(db()) as conn:
+        cur = conn.execute("UPDATE alerts SET status = ?, notes = ?, updated_at = ? WHERE id = ?",
+                           (status, notes, time.time(), alert_id))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(404, "no existe esa alerta")
+        log.info("[estado] alerta #%s -> %s", alert_id, status)
+        return dict(conn.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone())
+
+
+@app.get("/api/meta")
+def meta(request: Request, x_admin_token: str | None = Header(None)):
+    """Valores válidos para la interfaz: criticidades, estados y reglas de escalado."""
+    require_reader(request, x_admin_token)
+    return {"severities": SEVERITIES, "statuses": STATUSES,
+            "escalate_count": ESCALATE_COUNT, "escalate_window": ESCALATE_WINDOW}
+
+
+# ---- CRUD del catálogo de tipos de alerta
+
+@app.get("/api/alert-types")
+def list_types(request: Request, x_admin_token: str | None = Header(None)):
+    require_reader(request, x_admin_token)
+    with closing(db()) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM alert_types ORDER BY category")]
+
+
+@app.post("/api/alert-types", status_code=201)
+async def create_type(request: Request, x_admin_token: str | None = Header(None)):
+    require_reader(request, x_admin_token)
+    category, severity, description = validate_type(await admin_json(request))
+    try:
+        with closing(db()) as conn:
+            cur = conn.execute(
+                "INSERT INTO alert_types (category, severity, description) VALUES (?,?,?)",
+                (category, severity, description))
+            conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "ya existe un tipo con esa categoría")
+    return {"id": cur.lastrowid, "category": category, "severity": severity,
+            "description": description}
+
+
+@app.put("/api/alert-types/{type_id}")
+async def update_type(type_id: int, request: Request, x_admin_token: str | None = Header(None)):
+    require_reader(request, x_admin_token)
+    category, severity, description = validate_type(await admin_json(request))
+    try:
+        with closing(db()) as conn:
+            cur = conn.execute(
+                "UPDATE alert_types SET category = ?, severity = ?, description = ? WHERE id = ?",
+                (category, severity, description, type_id))
+            conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "ya existe un tipo con esa categoría")
+    if cur.rowcount == 0:
+        raise HTTPException(404, "no existe ese tipo de alerta")
+    return {"id": type_id, "category": category, "severity": severity, "description": description}
+
+
+@app.delete("/api/alert-types/{type_id}")
+def delete_type(type_id: int, request: Request, x_admin_token: str | None = Header(None)):
+    """Borra el tipo del catálogo; las alertas ya guardadas con esa categoría se conservan."""
+    require_reader(request, x_admin_token)
+    with closing(db()) as conn:
+        cur = conn.execute("DELETE FROM alert_types WHERE id = ?", (type_id,))
+        conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(404, "no existe ese tipo de alerta")
+    return {"status": "deleted"}
 
 
 @app.get("/api/agents")
