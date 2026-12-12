@@ -11,3 +11,5 @@ __pycache__/
 # Paquetes para el equipo (llevan claves secretas)
 entregas/
 .claude/
+# Material del curso (no publicar)
+docs/*.pdf
