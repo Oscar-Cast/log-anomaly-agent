@@ -43,7 +43,10 @@ CRITICIDAD = {
     "medium": ("MEDIA", "info"),
     "low": ("BAJA", "secondary"),
 }
-SEVERIDADES = ["low", "medium", "high", "critical"]
+SEVERIDADES = ["low", "medium", "high", "critical"]   # valores del protocolo (no cambiar)
+# En pantalla todo va en español; al hablar con el servidor se usan los valores del protocolo.
+ETIQUETA = {"low": "baja", "medium": "media", "high": "alta", "critical": "crítica"}
+VALOR = {v: k for k, v in ETIQUETA.items()}
 ESTADOS = ["nueva", "en revisión", "resuelta", "falso positivo"]
 CAMPOS_CSV = ["id", "received_at", "agent_id", "host", "event_time", "severity",
               "agent_severity", "escalated", "category", "reason", "log_line",
@@ -53,6 +56,9 @@ config = {"url": "https://127.0.0.1:8443", "verify": str(HERE / "certs" / "ca.cr
           "token": os.environ.get("ADMIN_TOKEN", "")}
 cola = queue.Queue()      # resultados que los hilos de red devuelven a la ventana
 alertas_por_iid = {}      # iid de la fila en el Treeview -> alerta completa (dict)
+# Alerta cuyo estado/notas están en el formulario. El refresco cada 5 s vuelve a
+# seleccionar la fila; con esto no se borra lo que el usuario está escribiendo.
+formulario = {"alerta_id": None}
 tipos_por_iid = {}
 
 
@@ -112,7 +118,7 @@ def hace(segundos):
 def refrescar_alertas():
     params = {"limit": 300}
     if filtro_criticidad.get() != "todas":
-        params["severity"] = filtro_criticidad.get()
+        params["severity"] = VALOR[filtro_criticidad.get()]
     if filtro_estado.get() != "todos":
         params["status"] = filtro_estado.get()
     en_segundo_plano(lambda: api("GET", "/api/alerts", params=params), mostrar_alertas)
@@ -152,7 +158,8 @@ def al_seleccionar_alerta(_evento=None):
     detalle.delete("1.0", "end")
     lineas = [
         f"Alerta #{a['id']}  ·  equipo {a['agent_id']} ({a.get('host') or '?'})",
-        f"Criticidad: {a['severity']}  (el agente dijo: {a.get('agent_severity') or a['severity']})"
+        f"Criticidad: {ETIQUETA.get(a['severity'], a['severity'])}  (el agente dijo: "
+        f"{ETIQUETA.get(a.get('agent_severity') or a['severity'], a.get('agent_severity'))})"
         + ("  · ESCALADA por repetición" if a.get("escalated") else ""),
         f"Categoría: {a['category']}",
         f"Motivo: {a['reason']}",
@@ -162,6 +169,9 @@ def al_seleccionar_alerta(_evento=None):
         lineas.append(f"Notas: {a['notes']}")
     detalle.insert("1.0", "\n".join(lineas))
     detalle.config(state="disabled")
+    if a["id"] == formulario["alerta_id"]:
+        return  # misma alerta (refresco automático): no pisar lo que se está editando
+    formulario["alerta_id"] = a["id"]
     combo_estado.set(a.get("status") or "nueva")
     entrada_notas.delete(0, "end")
     entrada_notas.insert(0, a.get("notes") or "")
@@ -178,8 +188,15 @@ def cambiar_estado():
     alerta_id = alertas_por_iid[seleccion[0]]["id"]
     cuerpo = {"status": combo_estado.get(), "notes": entrada_notas.get().strip()}
     en_segundo_plano(lambda: api("PATCH", f"/api/alerts/{alerta_id}", json=cuerpo),
-                     lambda _r: refrescar_alertas(),
+                     estado_guardado,
                      lambda e: Messagebox.show_error(str(e), "No se pudo actualizar"))
+
+
+def estado_guardado(alerta):
+    estado_conexion.config(text=f"Alerta #{alerta['id']} guardada como '{alerta['status']}'",
+                           bootstyle="success")
+    formulario["alerta_id"] = None   # que el próximo refresco muestre lo guardado
+    refrescar_alertas()
 
 
 def exportar_csv():
@@ -239,7 +256,7 @@ def mostrar_tipos(tipos):
 
 def limpiar_tipo():
     entrada_categoria.delete(0, "end")
-    combo_criticidad.set("medium")
+    combo_criticidad.set("media")
     descripcion_tipo.delete("1.0", "end")
     tabla_tipos.selection_remove(*tabla_tipos.selection())
 
@@ -247,7 +264,7 @@ def limpiar_tipo():
 def leer_formulario_tipo():
     datos = {
         "category": entrada_categoria.get().strip(),
-        "severity": combo_criticidad.get(),
+        "severity": VALOR.get(combo_criticidad.get()),
         "description": descripcion_tipo.get("1.0", "end-1c").strip(),
     }
     if not datos["category"]:
@@ -274,7 +291,7 @@ def al_seleccionar_tipo(_evento=None):
     t = tipos_por_iid[seleccion[0]]
     entrada_categoria.delete(0, "end")
     entrada_categoria.insert(0, t["category"])
-    combo_criticidad.set(t["severity"])
+    combo_criticidad.set(ETIQUETA.get(t["severity"], t["severity"]))
     descripcion_tipo.delete("1.0", "end")
     descripcion_tipo.insert("1.0", t["description"] or "")
 
@@ -373,7 +390,8 @@ pestanas.add(p_alertas, text="Alertas")
 filtros = ttk.Frame(p_alertas)
 filtros.grid(row=0, column=0, sticky="ew")
 ttk.Label(filtros, text="Criticidad:").pack(side="left")
-filtro_criticidad = ttk.Combobox(filtros, values=["todas"] + SEVERIDADES[::-1], width=10,
+filtro_criticidad = ttk.Combobox(filtros, values=["todas"] + [ETIQUETA[s] for s in SEVERIDADES[::-1]],
+                                 width=10,
                                  state="readonly")
 filtro_criticidad.set("todas")
 filtro_criticidad.pack(side="left", padx=(4, 12))
@@ -438,8 +456,9 @@ ttk.Label(p_tipos, text="Categoría:").grid(row=1, column=0, sticky="w")
 entrada_categoria = ttk.Entry(p_tipos)
 entrada_categoria.grid(row=1, column=1, sticky="ew", pady=4)
 ttk.Label(p_tipos, text="Criticidad:").grid(row=2, column=0, sticky="w")
-combo_criticidad = ttk.Combobox(p_tipos, values=SEVERIDADES, state="readonly", width=12)
-combo_criticidad.set("medium")
+combo_criticidad = ttk.Combobox(p_tipos, values=[ETIQUETA[s] for s in SEVERIDADES],
+                                state="readonly", width=12)
+combo_criticidad.set("media")
 combo_criticidad.grid(row=2, column=1, sticky="w", pady=4)
 ttk.Label(p_tipos, text="Descripción:").grid(row=3, column=0, sticky="nw")
 descripcion_tipo = tk.Text(p_tipos, height=3, width=40)
