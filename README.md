@@ -19,7 +19,8 @@
 Documentación del diseño:
 [`docs/protocolo.md`](docs/protocolo.md) (formatos de mensajes, criticidad, CRUD y diagramas de secuencia) ·
 [`docs/decisiones.md`](docs/decisiones.md) (por qué el proyecto es así) ·
-[`docs/asesoria.md`](docs/asesoria.md) (puntos de la asesoría y dónde quedaron).
+[`docs/asesoria.md`](docs/asesoria.md) (puntos de la asesoría y dónde quedaron) ·
+[`docs/pendientes.md`](docs/pendientes.md) (**lo que falta**: Tailscale/LAN, requisitos de la plantilla del documento final).
 
 Ideas clave de la propuesta y dónde viven en el código:
 

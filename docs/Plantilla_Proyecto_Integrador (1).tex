@@ -1,0 +1,256 @@
+% ======================================================================
+%  Plantilla del Proyecto Integrador — Programación en Red (NRC 19141)
+%  FEI Región Xalapa · Universidad Veracruzana
+%  Lista para Overleaf: suba este archivo como main.tex y compile con pdfLaTeX.
+%  Todo lo que está entre <...> se reemplaza con el contenido del equipo.
+% ======================================================================
+\documentclass[12pt,letterpaper]{article}
+
+% ---------- Paquetes ----------
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}        % imágenes: \includegraphics
+\usepackage{booktabs}        % tablas con \toprule \midrule \bottomrule
+\usepackage{array}
+\usepackage{float}           % [H] para fijar figuras y tablas
+\usepackage{listings}        % fragmentos de código
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}   % pseudocódigo: \State \If \For ...
+\usepackage[hidelinks]{hyperref} % enlaces (siempre al final)
+
+% ---------- Formato de código (ejemplo: Python) ----------
+\lstdefinestyle{python}{
+  language=Python,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  stringstyle=\color{green!40!black},
+  commentstyle=\color{gray}\itshape,
+  numbers=left, numberstyle=\tiny\color{gray},
+  frame=single, rulecolor=\color{black!30},
+  breaklines=true, showstringspaces=false,
+  captionpos=b
+}
+\lstset{style=python}
+
+% ---------- Datos de portada ----------
+\title{\textbf{<Nombre del proyecto>}}
+\author{<Integrante 1> \and <Integrante 2> \and <Integrante 3> \and <Integrante 4>}
+\date{Programación en Red · NRC 19141 · <fecha de entrega>}
+
+\begin{document}
+
+\maketitle
+
+% ======================================================================
+\section{Introducción y antecedentes}
+
+\subsection{Área disciplinar del tema}
+% Descienda de lo macro a lo específico. Ejemplo:
+% Ciberseguridad → seguridad en redes → detección de intrusiones →
+% monitoreo de puertos en una red local.
+<Área general> $\rightarrow$ <subárea> $\rightarrow$ <tema específico del proyecto>
+
+<Explique en uno o dos párrafos por qué su tema vive en esa rama.>
+
+\subsection{Antecedentes}
+<Vincule el problema con lo aprendido en otra(s) materia(s) de la carrera
+(seguridad en redes, administración de sistemas, criptografía, etc.).>
+
+% ======================================================================
+\section{Búsqueda exploratoria}
+
+\subsection{Framework PCC}
+% Ejemplo en cada elemento; sustituya con el suyo.
+\begin{table}[H]
+\centering
+\begin{tabular}{p{3cm} p{5.5cm} p{5.5cm}}
+\toprule
+\textbf{Elemento} & \textbf{Pregunta} & \textbf{Contenido del equipo} \\
+\midrule
+Población & ¿A quién afecta o quién usaría la solución? & <ej. administradores de laboratorios de cómputo> \\
+Concepto  & ¿Qué tipo de sistema se explora? & <ej. monitoreo de servicios con sockets y API REST> \\
+Contexto  & ¿Dónde o en qué ámbito aplica? & <ej. redes locales institucionales (FEI)> \\
+\bottomrule
+\end{tabular}
+\caption{Marco PCC del proyecto.}
+\end{table}
+
+\subsection{Cadena de búsqueda}
+% Elija arbitrariamente qué partes del PCC entran a la cadena.
+Cadena utilizada en Google Académico (tal cual se escribió):
+
+\begin{verbatim}
+("network monitoring" OR "intrusion detection") AND ("REST API" OR sockets)
+\end{verbatim}
+
+\subsection{Artículo de interés}
+% Un artículo elegido arbitrariamente de los resultados.
+\textbf{<Título del artículo>} — <autores>, <año>.
+<De qué trata y por qué llamó la atención del equipo.>
+
+\textbf{Tipo de documento:} <revisión sistemática / artículo de investigación /
+reporte técnico / tesis / documentación oficial>.
+
+\subsection{Documentos que argumentan la problemática}
+% Tres documentos de los resultados que sustentan que el problema existe.
+\begin{table}[H]
+\centering
+\begin{tabular}{p{4cm} p{4.5cm} p{5.5cm}}
+\toprule
+\textbf{Documento} & \textbf{Tipo} & \textbf{¿Qué aporta a la problemática?} \\
+\midrule
+<Documento 1> & <tipo> & <evidencia o sustento> \\
+<Documento 2> & <tipo> & <evidencia o sustento> \\
+<Documento 3> & <tipo> & <evidencia o sustento> \\
+\bottomrule
+\end{tabular}
+\caption{Documentos seleccionados de la búsqueda exploratoria.}
+\end{table}
+
+% ======================================================================
+\section{Problemática}
+<Evidencia del problema (datos, incidentes, observaciones, cifras) y las
+consecuencias de que no se haya resuelto. Sustentada con los 3 documentos.>
+
+% ======================================================================
+\section{Objetivos}
+
+\subsection{Objetivo general}
+<Qué se construirá, para quién y con qué propósito.>
+
+\subsection{Objetivos específicos}
+\begin{enumerate}
+  \item Analizar <...>.
+  \item Diseñar <...>.
+  \item Implementar <...>.
+  \item Evaluar <...>.
+\end{enumerate}
+
+% ======================================================================
+\section{Propuesta y diseño}
+
+\subsection{Propuesta}
+<Qué se construirá, alcance (qué sí hará) y limitaciones (qué no hará).>
+
+\subsection{Diagrama general de alto nivel}
+% Para incluir una imagen: suba el archivo (p. ej. arquitectura.png)
+% a Overleaf con el botón "Subir" y referencie así:
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{arquitectura.png}
+\caption{Arquitectura del sistema: componentes, conexiones y flujo de datos.}
+\label{fig:arquitectura}
+\end{figure}
+
+Como se observa en la Figura~\ref{fig:arquitectura}, <describa qué hace cada
+componente, en qué orden ocurren las cosas y qué pasa cuando llega una petición>.
+
+\subsection{Pseudocódigo del algoritmo principal}
+% Ejemplo de pseudocódigo; reemplace con el del equipo.
+\begin{algorithm}[H]
+\caption{Atender petición de un cliente}
+\begin{algorithmic}[1]
+\State $peticion \gets$ \Call{Recibir}{$socket$}
+\If{\Call{Validar}{$peticion$}}
+  \State $respuesta \gets$ \Call{Procesar}{$peticion$}
+\Else
+  \State $respuesta \gets$ \Call{Error}{``petición inválida''}
+\EndIf
+\State \Call{Enviar}{$socket, respuesta$}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Protocolo o API}
+<Endpoints, métodos, formatos JSON/XML de petición y respuesta, con ejemplos
+de mensajes reales.>
+
+% ======================================================================
+\section{Implementación}
+% Programas y algoritmos a nivel de servicios. La interfaz gráfica es opcional
+% y no se evalúa.
+<Descripción de la implementación por componentes.>
+
+% Ejemplo de fragmento de código:
+\begin{lstlisting}[caption={Fragmento clave del servidor.},label={lst:servidor}]
+import threading
+from xmlrpc.server import SimpleXMLRPCServer
+
+contador = 0
+candado = threading.Lock()
+
+def tomar_turno(apodo):
+    global contador
+    with candado:
+        contador += 1
+    return contador
+\end{lstlisting}
+
+El Código~\ref{lst:servidor} muestra <justificación de la decisión técnica>.
+
+\subsection{Funciones por integrante}
+% Cada integrante implementa 3 funciones con los temas vistos en clase.
+\begin{table}[H]
+\centering
+\begin{tabular}{p{3cm} p{4.5cm} p{5.5cm}}
+\toprule
+\textbf{Integrante} & \textbf{Función implementada} & \textbf{Tema del curso aplicado} \\
+\midrule
+<Nombre 1> & <función 1> & <ej. sockets TCP> \\
+           & <función 2> & <ej. serialización JSON> \\
+           & <función 3> & <ej. manejo de errores> \\
+\midrule
+<Nombre 2> & <función 1> & <tema> \\
+           & <función 2> & <tema> \\
+           & <función 3> & <tema> \\
+\bottomrule
+\end{tabular}
+\caption{Funciones implementadas por integrante (respaldadas con commits de Git).}
+\end{table}
+
+% ======================================================================
+\section{Evaluación}
+% Procedimientos de prueba propios; documentar que funcionaron.
+\begin{table}[H]
+\centering
+\begin{tabular}{c p{3.2cm} p{3.5cm} p{3cm} p{2.8cm}}
+\toprule
+\textbf{\#} & \textbf{Componente} & \textbf{¿Qué se comprueba?} &
+\textbf{Resultado esperado} & \textbf{Resultado obtenido} \\
+\midrule
+1 & <componente> & <qué se comprueba> & <esperado> & <obtenido> \\
+2 & Concurrencia & 3+ clientes simultáneos & turnos/servicios correctos & <obtenido> \\
+3 & Tolerancia a fallos & desconexión a mitad de operación & error controlado & <obtenido> \\
+\bottomrule
+\end{tabular}
+\caption{Casos de prueba del sistema.}
+\end{table}
+
+<Incluya la evidencia fechada: capturas o salidas de terminal, como figuras.>
+
+% ======================================================================
+\section{Conclusiones}
+<Una conclusión por objetivo específico; qué se logró y trabajo futuro.>
+
+% ======================================================================
+\begin{thebibliography}{9}
+\bibitem{doc1} <Autores>. (<año>). <Título del documento 1>. \url{<enlace>}
+\bibitem{doc2} <Autores>. (<año>). <Título del documento 2>. \url{<enlace>}
+\bibitem{doc3} <Autores>. (<año>). <Título del documento 3>. \url{<enlace>}
+\bibitem{lopez} López-Fuentes, F. (2015). \textit{Sistemas Distribuidos}. UAM.
+\end{thebibliography}
+
+% ======================================================================
+\appendix
+\section{Repositorio del código fuente}
+El código fuente completo del sistema, con su historial de desarrollo, está disponible en el repositorio Git del equipo:
+
+\begin{center}
+\url{https://github.com/<usuario-o-equipo>/<repositorio>}
+\end{center}
+
+<Verifique antes de la entrega que el enlace funcione y que el repositorio sea público o que los profesores tengan acceso. El historial de commits es evidencia del desarrollo: cada integrante debe tener commits propios, y el README debe indicar cómo ejecutar el sistema (requisitos, instalación y orden de arranque de los programas).>
+
+\end{document}

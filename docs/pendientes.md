@@ -1,0 +1,47 @@
+# Pendientes del equipo
+
+Recordatorios para quien retome el trabajo. Cuando terminen algo, márquenlo como hecho o bórrenlo en un commit.
+
+## 1. Conexiones por Tailscale y por LAN (punto de acceso)
+
+Hay que poder conectar los agentes con el servidor de dos maneras:
+
+- **Tailscale:** para hacer pruebas a distancia, sin estar juntos.
+- **LAN con un punto de acceso:** para la defensa del proyecto.
+
+Los clientes son las **VMs de cada laptop** (Debian y Windows Server) y el atacante es la **Kali en la laptop de Abdel**.
+
+Lo que ya se sabe que falta (revisado el 11/12/2026):
+
+1. **Firewall del servidor.** La regla del README usa `-RemoteAddress LocalSubnet`, que **bloquea Tailscale**: ese tráfico llega desde la red `100.64.0.0/10`. Hay que agregar una regla para esa red (PowerShell como administrador):
+   ```powershell
+   New-NetFirewallRule -DisplayName "Log anomaly server 8443 (Tailscale)" -Direction Inbound -Protocol TCP `
+     -LocalPort 8443 -RemoteAddress 100.64.0.0/10 -Profile Any -Action Allow
+   ```
+2. **Certificado.** Hay que iniciar sesión en Tailscale *antes* de correr `python manage.py server-cert`, para que el certificado incluya la IP `100.x.x.x` del servidor. Si no, los agentes rechazan la conexión. Esa IP no cambia, a diferencia de la del hotspot. Otra opción es agregarla a mano: `python manage.py server-cert --ip 100.x.x.x`.
+3. **VMs.** Una VM con adaptador puente no está dentro de la red de Tailscale de su laptop. Hay dos opciones:
+   - instalar Tailscale en cada VM, que es lo más simple;
+   - que la laptop haga de *subnet router* para sus VMs.
+4. **Un solo `server_url` en el agente.** Hoy, al cambiar de red hay que editar `config.json` en cada VM. Hay una propuesta para que el agente acepte una lista de URLs (LAN y Tailscale) y pruebe cada una. **Todavía no se ha implementado.**
+5. **Punto de acceso en la defensa.** Muchos puntos de acceso públicos o de la universidad aíslan a los clientes entre sí, y entonces los equipos no se ven. Lo seguro es llevar un router o AP propio, o usar el hotspot de una laptop.
+
+## 2. Lo que pide la plantilla del documento final
+
+Están en `docs/Plantilla_Proyecto_Integrador.docx` (Word, con citas de Zotero) y `docs/Plantilla_Proyecto_Integrador (1).tex` (LaTeX para Overleaf). Lo que hay que hacer **desde ya**:
+
+- **Commits propios de cada integrante.** La sección 6.1 pide que *cada integrante implemente 3 funciones con los temas vistos en clase* y que *la autoría se respalde con los commits de Git*. Hoy los 5 commits del repositorio son de una sola cuenta (Oscar-Cast). Fati y Abdel deben hacer commits con su propia cuenta de GitHub. Revisen su configuración con `git config user.name` y `git config user.email`.
+- **La interfaz gráfica no se evalúa.** Dice: *"Programas y algoritmos a nivel de servicios. La interfaz gráfica es opcional y no se evalúa."* El panel ayuda en la demostración, pero la nota sale del servidor, el agente y el protocolo.
+- **Pruebas obligatorias en la tabla de evaluación:**
+  - **Concurrencia:** 3 o más clientes simultáneos. Son las VMs de las tres laptops conectadas a la vez.
+  - **Tolerancia a fallos:** desconectar un cliente a mitad de una operación. Se cubre con el spool y el latido.
+  - Cada prueba necesita **evidencia fechada** (capturas o salidas de terminal).
+- **Justificación técnica:** explicar *por qué TCP y no UDP, por qué JSON*, etc.
+- **Material de diseño que pide y ya existe:** el protocolo, los ejemplos de mensajes reales y el diagrama de arquitectura ya están en `docs/protocolo.md` y en el README. Falta el **pseudocódigo del algoritmo principal**.
+- **Búsqueda exploratoria con marco PCC** (población, concepto, contexto), una cadena de búsqueda en Google Académico, 1 artículo de interés y 3 documentos que sustenten la problemática. El profe quiere que las referencias se gestionen con **Zotero**.
+- **Repositorio:** debe ser público o los profesores deben tener acceso, y el README debe explicar cómo ejecutar el sistema (eso ya está).
+
+## 3. Otros pendientes
+
+- **Reglas desde el catálogo (pausado).** Que el catálogo de tipos de alerta del servidor reparta patrones de detección a los agentes. Hoy, agregar un tipo en el panel solo fija su criticidad mínima, no enseña a detectarlo.
+- **Capturas de Wireshark** que muestren las alertas cifradas y el rechazo de alertas falsas desde la Kali.
+- **Probar el sistema completo en la red real**, con las 3 laptops.
