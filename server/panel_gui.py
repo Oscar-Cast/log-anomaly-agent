@@ -61,6 +61,10 @@ alertas_por_iid = {}      # iid de la fila en el Treeview -> alerta completa (di
 formulario = {"alerta_id": None}
 tipos_por_iid = {}
 
+#agregado par la ventana emergente -honey
+ALERTAR_EN = ("critical", "high")   # criticidades que abren aviso emergente
+vistas = {"max_id": None}           # mayor id ya visto; None = primera carga (no avisar)
+aviso = {"ventana": None}
 
 # ------------------------------------------------------------------ red
 
@@ -333,12 +337,66 @@ def eliminar_tipo():
                          tras_cambio_tipo, fallo_tipo)
 
 
+
+
+#agregado a considerar por mi equipo -honey
+
+#modificacion para agregar ventana emergente ante una alerta de criticidad alta
+
+def vigilar_criticas():
+    # Consulta aparte y sin filtros, para que no se pierda un aviso si la tabla está filtrada.
+    en_segundo_plano(lambda: api("GET", "/api/alerts", params={"limit": 50}),
+                     revisar_criticas, lambda e: None)
+
+def revisar_criticas(alertas):
+    mayor = max((a["id"] for a in alertas), default=0)
+    if vistas["max_id"] is None:       # primera carga: lo que ya existía no se avisa
+        vistas["max_id"] = mayor
+        return
+    nuevas = [a for a in alertas
+              if a["id"] > vistas["max_id"] and a["severity"] in ALERTAR_EN]
+    vistas["max_id"] = max(vistas["max_id"], mayor)
+    if nuevas:
+        mostrar_aviso(nuevas)
+
+def mostrar_aviso(nuevas):
+    if aviso["ventana"] is not None and aviso["ventana"].winfo_exists():
+        aviso["ventana"].destroy()
+    nuevas.sort(key=lambda a: SEVERIDADES.index(a["severity"]), reverse=True)
+    estilo = CRITICIDAD[nuevas[0]["severity"]][1]
+    w = tk.Toplevel(ventana)
+    aviso["ventana"] = w
+    w.title("ALERTA - requiere atención")
+    w.attributes("-topmost", True)      # encima de todo, aunque estés en otra ventana
+    w.geometry("520x330")
+    marco_aviso = ttk.Frame(w, padding=14)
+    marco_aviso.pack(fill="both", expand=True)
+    ttk.Label(marco_aviso, text=f"{len(nuevas)} alerta(s) nueva(s) que requieren atención",
+              font=("Arial", 14, "bold"), bootstyle=estilo).pack(anchor="w")
+    for a in nuevas[:5]:
+        texto, _ = CRITICIDAD[a["severity"]]
+        ttk.Label(marco_aviso, wraplength=480, justify="left",
+                  text=f"\n{texto} · {a['agent_id']} · {a['category']}\n{a['reason']}").pack(anchor="w")
+    if len(nuevas) > 5:
+        ttk.Label(marco_aviso, text=f"\n... y {len(nuevas) - 5} más en el panel").pack(anchor="w")
+    botones_aviso = ttk.Frame(marco_aviso)
+    botones_aviso.pack(side="bottom", fill="x", pady=(10, 0))
+    ttk.Button(botones_aviso, text="Ver en el panel", bootstyle="danger",
+               command=lambda: (pestanas.select(p_alertas), refrescar_alertas(),
+                                ventana.deiconify(), ventana.lift(), w.destroy())).pack(side="left")
+    ttk.Button(botones_aviso, text="Cerrar", command=w.destroy).pack(side="left", padx=8)
+    try:
+        import winsound
+        winsound.Beep(1000, 400)
+    except ImportError:
+        ventana.bell()
+
 # ------------------------------------------------------------------ refresco periódico
 
 def refrescar_todo():
     refrescar_alertas()
     refrescar_agentes()
-
+    vigilar_criticas()
 
 def ciclo_refresco():
     if auto_refresco.get():
