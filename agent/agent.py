@@ -128,6 +128,7 @@ def load_config(path):
     cfg.setdefault("verify_tls", True)
     cfg.setdefault("heartbeat_seconds", 30)
     cfg.setdefault("connect_timeout", 5)
+    cfg.setdefault("group_window", 30)  # segundos para agrupar alertas repetidas
     # Pasarle al LLM la lista de categorías del catálogo. En eval/ subió el recall
     # (1.0) pero dio 5 falsos positivos (sudo normal = "cuenta con privilegios
     # de root"): F1 de la cascada 0.889 contra 0.947 sin la lista.
@@ -428,6 +429,72 @@ def follow(path, poll, from_start=False, on_tamper=None):
 
 
 
+NIVELES = ["low", "medium", "high", "critical"]
+
+
+class Agrupador:
+    """Agrupa alertas repetidas antes de enviarlas al servidor.
+
+    La primera alerta de cada tipo (categoría + severidad) se envía de inmediato,
+    para no retrasar un aviso urgente. Las repetidas que lleguen dentro de la
+    ventana no se envían una por una: se cuentan, y al cerrar la ventana se manda
+    UNA sola alerta resumen ("se repitió N veces"). Con 5 o más repeticiones el
+    resumen sube un nivel de severidad, igual que la regla de escalada del
+    servidor (que ya no ve las alertas individuales).
+    """
+
+    def __init__(self, enviar, ventana=30, umbral_escalada=5):
+        self.enviar = enviar
+        self.ventana = ventana
+        self.umbral = umbral_escalada
+        self.grupos = {}
+        self.lock = threading.Lock()
+        threading.Thread(target=self._vigilar, daemon=True).start()
+
+    def agregar(self, alerta):
+        clave = (alerta["category"], alerta["severity"])
+        with self.lock:
+            g = self.grupos.get(clave)
+            if g is not None:
+                g["n"] += 1
+                g["ultima"] = alerta
+                return
+            self.grupos[clave] = {"inicio": time.monotonic(), "n": 1, "ultima": alerta}
+        self.enviar(alerta)  # la primera sale de inmediato
+
+    def _resumen(self, g):
+        u = dict(g["ultima"])
+        sev = u["severity"]
+        if g["n"] >= self.umbral and sev in NIVELES:
+            sev = NIVELES[min(NIVELES.index(sev) + 1, len(NIVELES) - 1)]
+        u["nonce"] = uuid.uuid4().hex
+        u["severity"] = sev
+        u["reason"] = f"{u['reason']} (se repitió {g['n']} veces en la ventana de {self.ventana} s)"
+        return u
+
+    def _cerrar_vencidos(self, todos=False):
+        listos = []
+        with self.lock:
+            ahora = time.monotonic()
+            for clave in list(self.grupos):
+                g = self.grupos[clave]
+                if todos or ahora - g["inicio"] >= self.ventana:
+                    del self.grupos[clave]
+                    if g["n"] > 1:
+                        listos.append(g)
+        for g in listos:
+            self.enviar(self._resumen(g))
+
+    def _vigilar(self):
+        while True:
+            time.sleep(1)
+            self._cerrar_vencidos()
+
+    def vaciar(self):
+        """Envía ya los resúmenes pendientes (al cerrar el agente)."""
+        self._cerrar_vencidos(todos=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.json")
@@ -464,25 +531,29 @@ def main():
         })
 
 
-    for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start, alerta_manipulacion):
-        if not line.strip() or ROUTINE.search(line):
-            continue
-        try:
-            verdict = analyze(cfg, line)
-        except Exception as e:  # Ollama caído, JSON inválido, etc.
-            print(f"[error de análisis] {e}")
-            continue
-        if verdict.get("anomaly"):
-            deliver(cfg, {
-                "nonce": uuid.uuid4().hex,
-                "host": host,
-                "event_time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                "severity": verdict["severity"],
-                "category": verdict["category"],
-                "reason": verdict["reason"],
-                "log_line": line,
-            })
+    agrupador = Agrupador(lambda a: deliver(cfg, a), ventana=cfg["group_window"])
+    try:
+        for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start, alerta_manipulacion):
+            if not line.strip() or ROUTINE.search(line):
+                continue
+            try:
+                verdict = analyze(cfg, line)
+            except Exception as e:  # Ollama caído, JSON inválido, etc.
+                print(f"[error de análisis] {e}")
+                continue
+            if verdict.get("anomaly"):
+                agrupador.agregar({
+                    "nonce": uuid.uuid4().hex,
+                    "host": host,
+                    "event_time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "severity": verdict["severity"],
+                    "category": verdict["category"],
+                    "reason": verdict["reason"],
+                    "log_line": line,
+                })
 
+    finally:
+        agrupador.vaciar()
 
 if __name__ == "__main__":
     main()
