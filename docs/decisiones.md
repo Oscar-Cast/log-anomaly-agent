@@ -151,6 +151,28 @@ Resumen:
 - **Costo.** La IP del servidor cambia en cada sesión (resuelto con D-4) y la RAM limita cuántas VMs
   con LLM corren a la vez.
 
+## D-13. El catálogo reparte patrones de detección a los agentes
+
+- **Problema.** Agregar un tipo en el panel solo fijaba su criticidad mínima. No enseñaba a nadie a
+  detectarlo, porque las reglas estaban fijas en `agent.py`, y el LLM inventaba el texto de la categoría,
+  así que el piso del catálogo casi nunca coincidía con lo que el LLM escribía.
+- **Decisión.** Cada tipo puede llevar un patrón (regex). El catálogo viaja en la respuesta al latido,
+  solo cuando cambia su versión, y el agente lo guarda en disco. Los patrones se aplican antes del LLM.
+  Las reglas fijas se quedan en el agente como base, para que detecte aunque nunca haya hablado con el
+  servidor (`docs/protocolo.md`, sección 4.1).
+- **Alternativas descartadas.** Un endpoint aparte (`GET /api/catalog`) agregaba una petición más por
+  agente. Empujar el catálogo desde el servidor obligaba a que los agentes aceptaran conexiones entrantes.
+- **Que el LLM elija la categoría del catálogo: probado y desactivado.** Se midió con el benchmark
+  (`eval/run4_categorias_catalogo/`). La cascada pasó de F1 0.947 (P 1.0, R 0.9) a 0.889 (P 0.8, R 1.0).
+  Recuperó `cat /etc/shadow` y el login de root desde la IP de la fuerza bruta, pero clasificó como ataque
+  4 usos normales de `sudo` y un login correcto. El nombre "cuenta con privilegios de root" lo empujaba
+  a marcar cualquier línea con `USER=root`, y en `reason` solo repetía la categoría. Queda detrás de
+  `"llm_catalog": true`. Ajustar el prompt hasta que pase sería ajustarlo al examen: hace falta
+  primero un dataset más grande.
+- **Costo.** Un patrón mal escrito puede generar falsos positivos en todos los agentes a la vez. Por eso
+  el servidor rechaza los que coinciden con una línea vacía. Y como el LLM sigue inventando el texto de
+  la categoría, el piso del catálogo solo aplica a lo que detectan las reglas y los patrones.
+
 ---
 
 ## Decisiones pendientes (para discutir en equipo)

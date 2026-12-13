@@ -7,6 +7,8 @@ Uso (desde la carpeta del proyecto):
   python eval/benchmark.py --models llama3.2:3b qwen2.5:3b
   python eval/benchmark.py --models mock            # sin Ollama (línea base heurística)
   python eval/benchmark.py --models mock+qwen2.5:3b # combinado: reglas y, si no coinciden, LLM
+  python eval/benchmark.py --models qwen2.5:3b --catalog eval/catalogo_inicial.json --llm-catalog \
+      --out eval/run4_categorias_catalogo   # el LLM elige la categoría del catálogo del servidor
 """
 import argparse
 import csv
@@ -21,12 +23,12 @@ sys.path.insert(0, str(ROOT / "agent"))
 import agent  # noqa: E402
 
 
-def run_model(model, rows, ollama_url):
+def run_model(model, rows, ollama_url, llm_catalog=False):
     if model.startswith("mock+"):  # cascada, igual que el agente: agent.analyze_cascade
-        cfg = {"ollama_url": ollama_url, "model": model.split("+", 1)[1]}
+        cfg = {"ollama_url": ollama_url, "model": model.split("+", 1)[1], "llm_catalog": llm_catalog}
         fn = agent.analyze_cascade
     else:
-        cfg = {"ollama_url": ollama_url, "model": model}
+        cfg = {"ollama_url": ollama_url, "model": model, "llm_catalog": llm_catalog}
         fn = agent.analyze_mock if model == "mock" else agent.analyze_with_ollama
     if model != "mock":  # calentamiento: la primera llamada carga el modelo en memoria
         try:
@@ -75,7 +77,15 @@ def main():
     ap.add_argument("--models", nargs="+", default=["llama3.2:3b"])
     ap.add_argument("--dataset", default=str(ROOT / "eval" / "dataset.jsonl"))
     ap.add_argument("--ollama-url", default="http://localhost:11434")
+    ap.add_argument("--catalog", help="JSON del catálogo ({'version','types'}), como lo recibe el agente")
+    ap.add_argument("--llm-catalog", action="store_true",
+                    help="pasar al LLM las categorías del catálogo (opción llm_catalog del agente)")
+    ap.add_argument("--out", default=str(ROOT / "eval"), help="carpeta de resultados")
     args = ap.parse_args()
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if args.catalog:
+        agent.apply_catalog(json.loads(Path(args.catalog).read_text(encoding="utf-8")), args.catalog)
 
     rows = [json.loads(l) for l in Path(args.dataset).read_text(encoding="utf-8").splitlines() if l.strip()]
     print(f"{len(rows)} líneas ({sum(r['anomaly'] for r in rows)} anómalas)")
@@ -83,9 +93,9 @@ def main():
     summary = {}
     for model in args.models:
         print(f"\n== {model} ==")
-        res = run_model(model, rows, args.ollama_url)
+        res = run_model(model, rows, args.ollama_url, args.llm_catalog)
         summary[model] = metrics(res)
-        out = ROOT / "eval" / f"results_{model.replace(':', '_').replace('/', '_')}.csv"
+        out = out_dir / f"results_{model.replace(':', '_').replace('/', '_')}.csv"
         with open(out, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(res[0].keys()))
             w.writeheader()
@@ -96,7 +106,7 @@ def main():
     for m, s in summary.items():
         lines.append(f"| {m} | " + " | ".join(str(s[c]) for c in cols) + " |")
     table = "\n".join(lines)
-    (ROOT / "eval" / "summary.md").write_text(table + "\n", encoding="utf-8")
+    (out_dir / "summary.md").write_text(table + "\n", encoding="utf-8")
     print("\n" + table)
 
 

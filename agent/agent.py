@@ -12,6 +12,10 @@ Flujo:
      El config puede traer varias URLs del servidor (`server_urls`: LAN,
      Tailscale...). Se usa la última que respondió y, si la conexión falla,
      se prueban las demás en orden.
+  6. Con la respuesta al latido llega el catálogo de tipos de alerta del
+     servidor (solo cuando cambió). Sus patrones se aplican junto con las
+     reglas fijas. Con "llm_catalog": true, el LLM además elige la categoría
+     de esa lista (desactivado por defecto: ver eval/run4_categorias_catalogo).
   5. En paralelo, cada `heartbeat_seconds` envía un latido firmado. Si el
      servidor deja de recibirlo, registra una alerta (agente detenido o caído).
 
@@ -22,6 +26,7 @@ Uso:
 Por defecto se usa --mode cascade: reglas primero y LLM solo para lo que no coincida.
 """
 import argparse
+import copy
 import hashlib
 import hmac
 import json
@@ -70,6 +75,47 @@ RULES = [(re.compile(p, re.I), sev, cat) for p, sev, cat in [
     (r"chmod 777",                                "medium",   "permisos inseguros"),
     (r"Failed password|authentication failure|invalid user", "medium", "fuerza bruta"),
 ]]
+SEV_LEVEL = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+# Catálogo de tipos de alerta del servidor (docs/protocolo.md, sección 4). Llega con
+# la respuesta al latido y se guarda en disco para usarlo aunque el servidor no esté.
+CATALOG_LOCK = threading.Lock()
+CATALOG = {"version": None, "types": [], "rules": []}
+# Categorías de eventos, no de líneas de log: el LLM no debe elegirlas.
+EVENT_CATEGORIES = {"agente sin latido", "agente reconectado", "log manipulado"}
+
+
+def apply_catalog(cat, source):
+    """Compila los patrones del catálogo; uno inválido se omite sin tumbar al agente."""
+    types = [t for t in cat.get("types", [])
+             if isinstance(t, dict) and t.get("category") and t.get("severity") in SEV_LEVEL]
+    rules = []
+    for t in types:
+        if t.get("pattern"):
+            try:
+                rules.append((re.compile(t["pattern"], re.I), t["severity"], t["category"]))
+            except re.error as e:
+                print(f"[catálogo] patrón inválido en '{t['category']}': {e}")
+    with CATALOG_LOCK:
+        CATALOG.update(version=cat.get("version"), types=types, rules=rules)
+    print(f"[catálogo] versión {cat.get('version')} ({source}): "
+          f"{len(types)} tipos, {len(rules)} con patrón")
+
+
+def load_catalog_cache(cfg):
+    path = Path(cfg["catalog_file"])
+    if path.exists():
+        try:
+            apply_catalog(json.loads(path.read_text(encoding="utf-8")), "copia local")
+        except (ValueError, OSError) as e:
+            print(f"[catálogo] no se pudo leer {path}: {e}")
+
+
+def save_catalog_cache(cfg, cat):
+    path = Path(cfg["catalog_file"])
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cat, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def load_config(path):
@@ -82,6 +128,10 @@ def load_config(path):
     cfg.setdefault("verify_tls", True)
     cfg.setdefault("heartbeat_seconds", 30)
     cfg.setdefault("connect_timeout", 5)
+    # Pasarle al LLM la lista de categorías del catálogo. En eval/ subió el recall
+    # (1.0) pero dio 5 falsos positivos (sudo normal = "cuenta con privilegios
+    # de root"): F1 de la cascada 0.889 contra 0.947 sin la lista.
+    cfg.setdefault("llm_catalog", False)
     # server_urls (lista) o server_url (una sola, formato anterior).
     urls = cfg.get("server_urls") or cfg.get("server_url")
     if not urls:
@@ -99,22 +149,42 @@ def load_config(path):
         cfg["verify_tls"] = str(ca)
     spool = Path(cfg["spool_file"])
     cfg["spool_file"] = str(spool if spool.is_absolute() else base / spool)
+    catalog_file = Path(cfg.get("catalog_file", "catalog.json"))
+    cfg["catalog_file"] = str(catalog_file if catalog_file.is_absolute() else base / catalog_file)
     for url in cfg["server_urls"]:
         if url.startswith("http://") and "localhost" not in url:
             print(f"AVISO: {url} usa http://; las alertas viajarán sin cifrar.")
     return cfg
 
 
+def llm_instructions(cfg):
+    """Prompt y esquema para el LLM. Con llm_catalog, la categoría sale del catálogo."""
+    if not cfg.get("llm_catalog"):
+        return SYSTEM_PROMPT, JSON_SCHEMA
+    with CATALOG_LOCK:
+        types = [t for t in CATALOG["types"] if t["category"] not in EVENT_CATEGORIES]
+    if not types:
+        return SYSTEM_PROMPT, JSON_SCHEMA
+    lista = "\n".join(f"- {t['category']}: {t.get('description') or ''}".rstrip(": ")
+                      for t in types)
+    system = (f"{SYSTEM_PROMPT}\nEn category usa EXACTAMENTE uno de estos tipos; "
+              f"\"otra\" si es anomalía pero ningún tipo aplica, \"rutina\" si no es anomalía:\n{lista}")
+    schema = copy.deepcopy(JSON_SCHEMA)
+    schema["properties"]["category"]["enum"] = [t["category"] for t in types] + ["otra", "rutina"]
+    return system, schema
+
+
 def analyze_with_ollama(cfg, line):
+    system, schema = llm_instructions(cfg)
     r = requests.post(
         f"{cfg['ollama_url']}/api/chat",
         json={
             "model": cfg["model"],
             "stream": False,
-            "format": JSON_SCHEMA,
+            "format": schema,
             "options": {"temperature": 0},
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system},
                 {"role": "user", "content": line},
             ],
         },
@@ -125,15 +195,23 @@ def analyze_with_ollama(cfg, line):
 
 
 def analyze_mock(cfg, line):
-    for rx, severity, category in RULES:
+    """Reglas fijas y patrones del catálogo. Si coinciden varias, gana la más grave
+    (en empate, la del catálogo, que es lo que configuró el administrador)."""
+    with CATALOG_LOCK:
+        catalog_rules = CATALOG["rules"]
+    best = None
+    for rx, severity, category in catalog_rules + RULES:
         hit = rx.search(line)
-        if hit:
-            return {
-                "anomaly": True,
-                "severity": severity,
-                "category": category,
-                "reason": f"Coincide con patrón sospechoso: {hit.group(0)}",
-            }
+        if hit and (best is None or SEV_LEVEL[severity] > SEV_LEVEL[best[0]]):
+            best = (severity, category, hit.group(0))
+    if best:
+        severity, category, text = best
+        return {
+            "anomaly": True,
+            "severity": severity,
+            "category": category,
+            "reason": f"Coincide con patrón sospechoso: {text}",
+        }
     return {"anomaly": False, "severity": "low", "category": "routine", "reason": "Sin patrón sospechoso"}
 
 
@@ -253,10 +331,17 @@ def heartbeat_loop(cfg, mode, host):
     online = None
     while True:
         try:
-            signed_post(cfg, "/api/heartbeat", {
+            with CATALOG_LOCK:
+                version = CATALOG["version"]
+            r = signed_post(cfg, "/api/heartbeat", {
                 "host": host, "mode": mode, "model": cfg["model"],
                 "log_file": cfg["log_file"], "sent_at": time.time(),
+                "catalog_version": version,
             })
+            cat = r.json().get("catalog")
+            if isinstance(cat, dict):
+                apply_catalog(cat, "servidor")
+                save_catalog_cache(cfg, cat)
             if online is not True:
                 print(f"[latido] conectado con {cfg['server_url']}")
             online = True
@@ -358,6 +443,7 @@ def main():
     host = socket.gethostname()
     desc = "mock" if mode == "mock" else f"{mode}, {cfg['model']}"
     print(f"Agente '{cfg['agent_id']}' vigilando {cfg['log_file']} ({desc})")
+    load_catalog_cache(cfg)
 
     if cfg["heartbeat_seconds"] > 0:
         threading.Thread(target=heartbeat_loop, args=(cfg, mode, host), daemon=True).start()
