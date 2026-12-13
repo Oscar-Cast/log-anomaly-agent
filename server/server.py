@@ -27,6 +27,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -56,6 +57,9 @@ ESCALATE_WINDOW = float(os.environ.get("ESCALATE_WINDOW", "120"))
 # Ciclo de vida de una alerta. La alerta en sí no se edita ni se borra
 # (evidencia forense); solo cambia su estado de atención.
 STATUSES = ["nueva", "en revisión", "resuelta", "falso positivo"]
+# Patrón (regex) opcional de cada tipo: los agentes lo descargan con el latido y
+# lo aplican antes del LLM. Límite de largo para que nadie mande un regex enorme.
+MAX_PATTERN_LEN = 300
 # Catálogo inicial de tipos de alerta: las categorías de las reglas del agente
 # (agent/agent.py, RULES) y las que genera el propio servidor.
 DEFAULT_TYPES = [
@@ -139,6 +143,9 @@ def init_db():
             )"""
         )
         # Migración: bases creadas antes de existir estas columnas.
+        type_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alert_types)")}
+        if "pattern" not in type_cols:
+            conn.execute("ALTER TABLE alert_types ADD COLUMN pattern TEXT")
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)")}
         for name, ddl in [
             ("agent_severity", "TEXT"),          # lo que dijo el agente, antes de decidir
@@ -330,11 +337,30 @@ def validate_type(data: dict) -> tuple:
     category = str(data.get("category") or "").strip()
     severity = str(data.get("severity") or "").strip()
     description = str(data.get("description") or "").strip()
+    pattern = str(data.get("pattern") or "").strip() or None
     if not category:
         raise HTTPException(422, "la categoría no puede estar vacía")
     if severity not in LEVEL:
         raise HTTPException(422, f"severity debe ser una de {SEVERITIES}")
-    return category, severity, description
+    if pattern is not None:
+        if len(pattern) > MAX_PATTERN_LEN:
+            raise HTTPException(422, f"el patrón no puede pasar de {MAX_PATTERN_LEN} caracteres")
+        try:
+            rx = re.compile(pattern, re.I)
+        except re.error as e:
+            raise HTTPException(422, f"patrón inválido: {e}")
+        if rx.search(""):
+            # p. ej. "a*" o "x?": coincidiría con todas las líneas del log
+            raise HTTPException(422, "el patrón coincide con una línea vacía (marcaría todo el log)")
+    return category, severity, description, pattern
+
+
+def catalog(conn) -> dict:
+    """Catálogo que se reparte a los agentes, con una versión para no reenviarlo en cada latido."""
+    types = [dict(r) for r in conn.execute(
+        "SELECT category, severity, description, pattern FROM alert_types ORDER BY category")]
+    canon = json.dumps(types, ensure_ascii=False, sort_keys=True).encode()
+    return {"version": hashlib.sha256(canon).hexdigest()[:16], "types": types}
 
 
 # ---------------------------------------------------------------- endpoints
@@ -394,7 +420,11 @@ async def heartbeat(
                 "Revisar qué pasó en ese equipo durante ese intervalo.",
             )
         conn.commit()
-    return {"status": "ok", "server_time": now}
+        cat = catalog(conn)
+    resp = {"status": "ok", "server_time": now, "catalog_version": cat["version"]}
+    if info.get("catalog_version") != cat["version"]:
+        resp["catalog"] = cat  # solo si el agente tiene otra versión (o ninguna)
+    return resp
 
 
 @app.get("/api/alerts")
@@ -454,34 +484,36 @@ def list_types(request: Request, x_admin_token: str | None = Header(None)):
 @app.post("/api/alert-types", status_code=201)
 async def create_type(request: Request, x_admin_token: str | None = Header(None)):
     require_reader(request, x_admin_token)
-    category, severity, description = validate_type(await admin_json(request))
+    category, severity, description, pattern = validate_type(await admin_json(request))
     try:
         with closing(db()) as conn:
             cur = conn.execute(
-                "INSERT INTO alert_types (category, severity, description) VALUES (?,?,?)",
-                (category, severity, description))
+                "INSERT INTO alert_types (category, severity, description, pattern) VALUES (?,?,?,?)",
+                (category, severity, description, pattern))
             conn.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(409, "ya existe un tipo con esa categoría")
     return {"id": cur.lastrowid, "category": category, "severity": severity,
-            "description": description}
+            "description": description, "pattern": pattern}
 
 
 @app.put("/api/alert-types/{type_id}")
 async def update_type(type_id: int, request: Request, x_admin_token: str | None = Header(None)):
     require_reader(request, x_admin_token)
-    category, severity, description = validate_type(await admin_json(request))
+    category, severity, description, pattern = validate_type(await admin_json(request))
     try:
         with closing(db()) as conn:
             cur = conn.execute(
-                "UPDATE alert_types SET category = ?, severity = ?, description = ? WHERE id = ?",
-                (category, severity, description, type_id))
+                "UPDATE alert_types SET category = ?, severity = ?, description = ?, pattern = ?"
+                " WHERE id = ?",
+                (category, severity, description, pattern, type_id))
             conn.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(409, "ya existe un tipo con esa categoría")
     if cur.rowcount == 0:
         raise HTTPException(404, "no existe ese tipo de alerta")
-    return {"id": type_id, "category": category, "severity": severity, "description": description}
+    return {"id": type_id, "category": category, "severity": severity,
+            "description": description, "pattern": pattern}
 
 
 @app.delete("/api/alert-types/{type_id}")

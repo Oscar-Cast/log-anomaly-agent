@@ -254,13 +254,15 @@ def mostrar_tipos(tipos):
     for t in tipos:
         texto, _ = CRITICIDAD.get(t["severity"], (t["severity"], ""))
         iid = tabla_tipos.insert("", "end", tags=(t["severity"],),
-                                 values=(t["id"], t["category"], texto, t["description"] or ""))
+                                 values=(t["id"], t["category"], texto, t.get("pattern") or "",
+                                         t["description"] or ""))
         tipos_por_iid[iid] = t
 
 
 def limpiar_tipo():
     entrada_categoria.delete(0, "end")
     combo_criticidad.set("media")
+    entrada_patron.delete(0, "end")
     descripcion_tipo.delete("1.0", "end")
     tabla_tipos.selection_remove(*tabla_tipos.selection())
 
@@ -270,6 +272,7 @@ def leer_formulario_tipo():
         "category": entrada_categoria.get().strip(),
         "severity": VALOR.get(combo_criticidad.get()),
         "description": descripcion_tipo.get("1.0", "end-1c").strip(),
+        "pattern": entrada_patron.get().strip(),
     }
     if not datos["category"]:
         Messagebox.show_warning("La categoría no puede estar vacía", "Validación")
@@ -296,6 +299,8 @@ def al_seleccionar_tipo(_evento=None):
     entrada_categoria.delete(0, "end")
     entrada_categoria.insert(0, t["category"])
     combo_criticidad.set(ETIQUETA.get(t["severity"], t["severity"]))
+    entrada_patron.delete(0, "end")
+    entrada_patron.insert(0, t.get("pattern") or "")
     descripcion_tipo.delete("1.0", "end")
     descripcion_tipo.insert("1.0", t["description"] or "")
 
@@ -508,7 +513,8 @@ tabla_agentes.pack(fill="both", expand=True)
 # ---- pestaña Tipos de alerta
 p_tipos = ttk.Frame(pestanas, padding=10)
 pestanas.add(p_tipos, text="Tipos de alerta")
-ttk.Label(p_tipos, text="Catálogo: el servidor registra cada alerta con al menos esta criticidad.",
+ttk.Label(p_tipos, text="Catálogo: el servidor registra cada alerta con al menos esta criticidad. "
+          "Si el tipo tiene patrón, los agentes lo detectan (lo reciben con el latido).",
           bootstyle="secondary").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
 ttk.Label(p_tipos, text="Categoría:").grid(row=1, column=0, sticky="w")
 entrada_categoria = ttk.Entry(p_tipos)
@@ -518,12 +524,15 @@ combo_criticidad = ttk.Combobox(p_tipos, values=[ETIQUETA[s] for s in SEVERIDADE
                                 state="readonly", width=12)
 combo_criticidad.set("media")
 combo_criticidad.grid(row=2, column=1, sticky="w", pady=4)
-ttk.Label(p_tipos, text="Descripción:").grid(row=3, column=0, sticky="nw")
+ttk.Label(p_tipos, text="Patrón (regex, opcional):").grid(row=3, column=0, sticky="w")
+entrada_patron = ttk.Entry(p_tipos)
+entrada_patron.grid(row=3, column=1, sticky="ew", pady=4)
+ttk.Label(p_tipos, text="Descripción:").grid(row=4, column=0, sticky="nw")
 descripcion_tipo = tk.Text(p_tipos, height=3, width=40)
-descripcion_tipo.grid(row=3, column=1, sticky="ew", pady=4)
+descripcion_tipo.grid(row=4, column=1, sticky="ew", pady=4)
 
 botones = ttk.Frame(p_tipos)
-botones.grid(row=4, column=0, columnspan=2, sticky="w", pady=10)
+botones.grid(row=5, column=0, columnspan=2, sticky="w", pady=10)
 ttk.Button(botones, text="Agregar", bootstyle="success", command=agregar_tipo).pack(side="left")
 ttk.Button(botones, text="Actualizar selección", bootstyle="info",
            command=actualizar_tipo).pack(side="left", padx=8)
@@ -531,16 +540,17 @@ ttk.Button(botones, text="Eliminar selección", bootstyle="danger",
            command=eliminar_tipo).pack(side="left")
 ttk.Button(botones, text="Limpiar", command=limpiar_tipo).pack(side="left", padx=8)
 
-tabla_tipos = ttk.Treeview(p_tipos, columns=("id", "categoria", "criticidad", "descripcion"),
+tabla_tipos = ttk.Treeview(p_tipos, columns=("id", "categoria", "criticidad", "patron", "descripcion"),
                            show="headings", height=10)
 for clave, titulo, ancho in (("id", "#", 50), ("categoria", "Categoría", 220),
-                             ("criticidad", "Criticidad", 100), ("descripcion", "Descripción", 600)):
+                             ("criticidad", "Criticidad", 100), ("patron", "Patrón", 220),
+                             ("descripcion", "Descripción", 500)):
     tabla_tipos.heading(clave, text=titulo)
     tabla_tipos.column(clave, width=ancho, stretch=(clave == "descripcion"))
-tabla_tipos.grid(row=5, column=0, columnspan=2, sticky="nsew")
+tabla_tipos.grid(row=6, column=0, columnspan=2, sticky="nsew")
 tabla_tipos.bind("<<TreeviewSelect>>", al_seleccionar_tipo)
 p_tipos.columnconfigure(1, weight=1)
-p_tipos.rowconfigure(5, weight=1)
+p_tipos.rowconfigure(6, weight=1)
 
 colorear(tabla_alertas)
 colorear(tabla_tipos)

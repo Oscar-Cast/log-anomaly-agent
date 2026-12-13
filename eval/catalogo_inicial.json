@@ -1,0 +1,65 @@
+{
+  "version": "e01bfe6ebc470e74",
+  "types": [
+    {
+      "category": "agente reconectado",
+      "severity": "medium",
+      "description": "Un agente que estaba sin latido volvió a conectarse.",
+      "pattern": null
+    },
+    {
+      "category": "agente sin latido",
+      "severity": "high",
+      "description": "El servidor dejó de recibir latidos de un agente.",
+      "pattern": null
+    },
+    {
+      "category": "borrado de logs",
+      "severity": "critical",
+      "description": "Borrado de logs o del historial de comandos para ocultar actividad.",
+      "pattern": null
+    },
+    {
+      "category": "cambio de cuentas",
+      "severity": "high",
+      "description": "Alta o modificación de usuarios y contraseñas.",
+      "pattern": null
+    },
+    {
+      "category": "cuenta con privilegios de root",
+      "severity": "critical",
+      "description": "Creación de una cuenta con UID 0.",
+      "pattern": null
+    },
+    {
+      "category": "escalada de privilegios",
+      "severity": "high",
+      "description": "Uso de sudo no autorizado o con contraseña incorrecta.",
+      "pattern": null
+    },
+    {
+      "category": "fuerza bruta",
+      "severity": "medium",
+      "description": "Intentos de acceso fallidos o con usuarios inexistentes.",
+      "pattern": null
+    },
+    {
+      "category": "permisos en archivo sensible",
+      "severity": "critical",
+      "description": "chmod/chown sobre /etc/shadow, passwd o sudoers.",
+      "pattern": null
+    },
+    {
+      "category": "permisos inseguros",
+      "severity": "medium",
+      "description": "Archivos con permisos 777.",
+      "pattern": null
+    },
+    {
+      "category": "shell remota",
+      "severity": "critical",
+      "description": "Conexión inversa (nc -e, /dev/tcp) que da control remoto al atacante.",
+      "pattern": null
+    }
+  ]
+}

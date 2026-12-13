@@ -79,7 +79,8 @@ python panel_gui.py
 
 Tiene tres pestañas: **Alertas** (coloreadas por criticidad; se cambia el estado a en revisión,
 resuelta o falso positivo, y se exporta a CSV), **Agentes** (en línea o sin latido) y **Tipos de
-alerta** (CRUD del catálogo que fija la criticidad mínima de cada categoría). Se actualiza cada 5 s.
+alerta** (CRUD del catálogo que fija la criticidad mínima de cada categoría y, opcionalmente, un patrón
+regex que los agentes reciben con el latido y usan para detectar). Se actualiza cada 5 s.
 
 El servidor decide la criticidad final de cada alerta: nunca es menor que la del catálogo, y sube un
 nivel si llegan 5 alertas iguales del mismo equipo en 2 min (`ESCALATE_COUNT`, `ESCALATE_WINDOW`).

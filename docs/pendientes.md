@@ -42,6 +42,6 @@ Están en `docs/Plantilla_Proyecto_Integrador.docx` (Word, con citas de Zotero) 
 
 ## 3. Otros pendientes
 
-- **Reglas desde el catálogo (pausado).** Que el catálogo de tipos de alerta del servidor reparta patrones de detección a los agentes. Hoy, agregar un tipo en el panel solo fija su criticidad mínima, no enseña a detectarlo.
+- ~~**Reglas desde el catálogo.**~~ **Hecho (13/12/2026):** cada tipo puede llevar un patrón y los agentes lo reciben con el latido. Ver `protocolo.md`, sección 4.1.
 - **Capturas de Wireshark** que muestren las alertas cifradas y el rechazo de alertas falsas desde la Kali.
 - **Probar el sistema completo en la red real**, con las 3 laptops.
