@@ -70,6 +70,11 @@ Se envía en cuanto el agente detecta una anomalía en una línea de log.
 Si no hay red o el servidor responde con error, el agente guarda la alerta en su **spool** (`spool.jsonl`)
 y la reenvía después con el mismo `nonce`, así que nunca se duplica.
 
+El agente puede conocer varias direcciones del servidor (`server_urls`: la de la LAN y la de
+Tailscale). Usa la última que respondió; si **no logra conectarse** (conexión rechazada, sin ruta,
+tiempo de conexión agotado o certificado que no incluye esa IP), prueba la siguiente antes de
+recurrir al spool. Ver [`redes.md`](redes.md).
+
 ### 2.2 Latido — `POST /api/heartbeat`
 
 Cada agente lo envía cada `heartbeat_seconds` (30 s por defecto).

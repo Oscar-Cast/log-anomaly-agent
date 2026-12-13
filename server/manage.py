@@ -5,13 +5,18 @@ Uso (desde la carpeta server/):
   python manage.py server-cert             # certificado con las IPs actuales de esta laptop
   python manage.py server-cert --ip 10.0.0.5   # añadir IPs a mano
   python manage.py add-agent deb-oscar     # crea la clave de un agente e imprime su config
+  python manage.py urls                    # server_urls actuales (LAN y Tailscale)
   python manage.py list-agents
   python manage.py remove-agent deb-oscar
 
 Por qué una CA propia: con el hotspot la IP del servidor cambia cada vez que se
 conecta. Los agentes confían en la CA (ca.crt), no en el certificado, así que
 cuando la IP cambie basta con volver a correr `server-cert`; no hay que copiar
-nada nuevo a las VMs, solo actualizar `server_url` si la IP cambió.
+nada nuevo a las VMs, solo actualizar `server_urls` si la IP cambió.
+
+Tailscale: si hay sesión iniciada al correr `server-cert` y `add-agent`, la IP
+100.x.x.x de esta laptop entra en el certificado y en `server_urls`. Esa IP no
+cambia, así que sirve para las pruebas a distancia (ver docs/redes.md).
 
 Archivos generados (NO compartir ca.key, server.key ni agent_keys.json):
   certs/ca.key, certs/ca.crt          -> ca.crt se copia a cada agente
@@ -25,7 +30,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -38,6 +45,12 @@ HERE = Path(__file__).resolve().parent
 CERTS_DIR = Path(os.environ.get("CERTS_DIR", HERE / "certs"))
 KEYS_FILE = Path(os.environ.get("AGENT_KEYS_FILE", HERE / "agent_keys.json"))
 AGENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # rango CGNAT que usa Tailscale
+TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
+
+
+def is_tailscale(ip):
+    return ipaddress.ip_address(ip) in TAILSCALE_NET
 
 
 def local_ipv4s():
@@ -59,6 +72,30 @@ def local_ipv4s():
         pass
     ips = ([primary] if primary else []) + sorted(others - {primary})
     return [ip for ip in ips if not ip.startswith(("127.", "169.254."))]
+
+
+def tailscale_ipv4():
+    """IP de Tailscale de esta máquina, o None si Tailscale no tiene sesión."""
+    exe = shutil.which("tailscale") or (TAILSCALE_EXE if Path(TAILSCALE_EXE).exists() else None)
+    if exe:
+        try:
+            out = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5)
+            for line in out.stdout.split():
+                if is_tailscale(line.strip()):
+                    return line.strip()
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+    return next((ip for ip in local_ipv4s() if is_tailscale(ip)), None)
+
+
+def server_urls():
+    """URLs para el config de un agente: primero la LAN, después Tailscale."""
+    lan = [ip for ip in local_ipv4s() if not is_tailscale(ip)]
+    ts = tailscale_ipv4()
+    urls = [f"https://{lan[0] if lan else '<IP-del-servidor>'}:8443"]
+    if ts:
+        urls.append(f"https://{ts}:8443")
+    return urls
 
 
 def _write_key(path, key):
@@ -109,8 +146,12 @@ def server_cert(args):
     ca_cert = x509.load_pem_x509_certificate(crt_path.read_bytes())
 
     ips = set(args.ip or [])
+    ts = None
     if not args.no_auto:
         ips.update(local_ipv4s())
+        ts = tailscale_ipv4()
+        if ts:
+            ips.add(ts)
     ips.add("127.0.0.1")
     hostname = socket.gethostname()
     sans = [x509.DNSName("localhost"), x509.DNSName(hostname)]
@@ -139,6 +180,9 @@ def server_cert(args):
         print(f"  https://{ip}:8443")
     print(f"  https://{hostname}:8443  (solo si las VMs resuelven ese nombre)")
     print("Si la IP del hotspot cambia, vuelve a correr este comando y reinicia el servidor.")
+    if not args.no_auto and not ts and not any(is_tailscale(ip) for ip in ips):
+        print("AVISO: Tailscale no tiene sesión; el certificado no sirve para pruebas a distancia.\n"
+              "       Inicia sesión (tailscale up) y vuelve a correr este comando.")
 
 
 def load_keys():
@@ -159,15 +203,21 @@ def add_agent(args):
         sys.exit(f"El agente {args.agent_id} ya existe. Usa --rotate para cambiar su clave.")
     keys[args.agent_id] = secrets.token_urlsafe(32)
     save_keys(keys)
-    ip = (local_ipv4s() or ["<IP-del-servidor>"])[0]
+    urls = server_urls()
     print(f"Agente {args.agent_id} registrado. El servidor lo acepta sin reiniciar.\n"
           "Pon esto en el config.json de ese agente (y copia certs/ca.crt junto a él):\n")
     print(json.dumps({
         "agent_id": args.agent_id,
         "secret": keys[args.agent_id],
-        "server_url": f"https://{ip}:8443",
+        "server_urls": urls,
         "ca_cert": "ca.crt",
     }, indent=2))
+
+
+def show_urls(args):
+    print(json.dumps({"server_urls": server_urls()}, indent=2))
+    if not tailscale_ipv4():
+        print("(Tailscale sin sesión: no aparece su URL)")
 
 
 def list_agents(args):
@@ -197,6 +247,7 @@ def main():
     p.add_argument("agent_id")
     p.add_argument("--rotate", action="store_true", help="reemplazar la clave si ya existe")
     p.set_defaults(func=add_agent)
+    sub.add_parser("urls", help="URLs de este servidor para server_urls").set_defaults(func=show_urls)
     sub.add_parser("list-agents").set_defaults(func=list_agents)
     p = sub.add_parser("remove-agent")
     p.add_argument("agent_id")

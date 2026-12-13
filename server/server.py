@@ -525,7 +525,7 @@ def health():
 
 def main():
     import uvicorn
-    from manage import local_ipv4s
+    from manage import is_tailscale, local_ipv4s, tailscale_ipv4
 
     ap = argparse.ArgumentParser(description="Servidor central de alertas")
     ap.add_argument("--host", default="0.0.0.0")
@@ -544,9 +544,15 @@ def main():
         print("AVISO: no hay agentes registrados (python manage.py add-agent <id>).")
 
     scheme = "http" if args.insecure else "https"
-    print("Los agentes deben usar una de estas URL como server_url:")
-    for ip in local_ipv4s():
-        print(f"  {scheme}://{ip}:{args.port}")
+    ips = local_ipv4s()
+    ts = tailscale_ipv4()
+    if ts and ts not in ips:
+        ips.append(ts)
+    print("URLs de este servidor (van en server_urls del agente; ver docs/redes.md):")
+    for ip in ips:
+        print(f"  {scheme}://{ip}:{args.port}{'  (Tailscale)' if is_tailscale(ip) else ''}")
+    if not ts:
+        print("  (Tailscale sin sesión: solo se aceptan agentes por la LAN)")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     # Los latidos aceptados (5 agentes x cada 30 s) taparían las alertas en la consola.
     logging.getLogger("uvicorn.access").addFilter(
