@@ -22,7 +22,7 @@ Lo que ya se sabe que falta (revisado el 11/12/2026):
 3. **VMs.** Una VM con adaptador puente no está dentro de la red de Tailscale de su laptop. Hay dos opciones:
    - instalar Tailscale en cada VM, que es lo más simple;
    - que la laptop haga de *subnet router* para sus VMs.
-4. **Un solo `server_url` en el agente.** Hoy, al cambiar de red hay que editar `config.json` en cada VM. Hay una propuesta para que el agente acepte una lista de URLs (LAN y Tailscale) y pruebe cada una. **Todavía no se ha implementado.**
+4. ~~**Un solo `server_url` en el agente.**~~ **Hecho (13/12/2026):** el agente acepta `server_urls` (LAN y Tailscale) y cambia solo a la que responda. Ver [`redes.md`](redes.md). Falta: iniciar sesión en Tailscale en el servidor y en las VMs, crear la regla de firewall de Tailscale y reenviar los paquetes con el `server_urls` nuevo.
 5. **Punto de acceso en la defensa.** Muchos puntos de acceso públicos o de la universidad aíslan a los clientes entre sí, y entonces los equipos no se ven. Lo seguro es llevar un router o AP propio, o usar el hotspot de una laptop.
 
 ## 2. Lo que pide la plantilla del documento final

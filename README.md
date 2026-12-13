@@ -21,7 +21,8 @@ Documentación del diseño:
 [`docs/protocolo.md`](docs/protocolo.md) (formatos de mensajes, criticidad, CRUD y diagramas de secuencia) ·
 [`docs/decisiones.md`](docs/decisiones.md) (por qué el proyecto es así) ·
 [`docs/asesoria.md`](docs/asesoria.md) (puntos de la asesoría y dónde quedaron) ·
-[`docs/pendientes.md`](docs/pendientes.md) (**lo que falta**: Tailscale/LAN, requisitos de la plantilla del documento final).
+[`docs/redes.md`](docs/redes.md) (conexión por LAN y por Tailscale) ·
+[`docs/pendientes.md`](docs/pendientes.md) (**lo que falta**, requisitos de la plantilla del documento final).
 
 Ideas clave de la propuesta y dónde viven en el código:
 
@@ -59,7 +60,13 @@ como red pública; `LocalSubnet` acepta solo equipos de la misma subred, sea cua
 ```powershell
 New-NetFirewallRule -DisplayName "Log anomaly server 8443" -Direction Inbound -Protocol TCP `
   -LocalPort 8443 -RemoteAddress LocalSubnet -Profile Any -Action Allow
+# Para Tailscale (LocalSubnet no incluye 100.64.0.0/10):
+New-NetFirewallRule -DisplayName "Log anomaly server 8443 (Tailscale)" -Direction Inbound -Protocol TCP `
+  -LocalPort 8443 -RemoteAddress 100.64.0.0/10 -Profile Any -Action Allow
 ```
+
+El agente acepta varias URLs del servidor (`server_urls`: LAN y Tailscale) y usa la que responda;
+`python manage.py urls` las imprime. Detalles en [`docs/redes.md`](docs/redes.md).
 
 ### Panel (interfaz gráfica)
 

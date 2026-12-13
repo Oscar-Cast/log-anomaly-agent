@@ -9,6 +9,9 @@ Flujo:
   4. Si es anómala, se firma (HMAC) y se envía al servidor central.
      Si el servidor no está disponible, la alerta queda en una cola en disco
      (spool) y se reintenta.
+     El config puede traer varias URLs del servidor (`server_urls`: LAN,
+     Tailscale...). Se usa la última que respondió y, si la conexión falla,
+     se prueban las demás en orden.
   5. En paralelo, cada `heartbeat_seconds` envía un latido firmado. Si el
      servidor deja de recibirlo, registra una alerta (agente detenido o caído).
 
@@ -78,6 +81,14 @@ def load_config(path):
     cfg.setdefault("poll_seconds", 1.0)
     cfg.setdefault("verify_tls", True)
     cfg.setdefault("heartbeat_seconds", 30)
+    cfg.setdefault("connect_timeout", 5)
+    # server_urls (lista) o server_url (una sola, formato anterior).
+    urls = cfg.get("server_urls") or cfg.get("server_url")
+    if not urls:
+        raise SystemExit("Falta server_urls (o server_url) en el config.")
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    cfg["server_urls"] = [u.rstrip("/") for u in urls]
+    cfg["server_url"] = cfg["server_urls"][0]  # la URL en uso; cambia si falla
     base = Path(path).resolve().parent
     if cfg.get("ca_cert"):
         # Confiar solo en la CA del proyecto (ruta relativa al config.json).
@@ -88,8 +99,9 @@ def load_config(path):
         cfg["verify_tls"] = str(ca)
     spool = Path(cfg["spool_file"])
     cfg["spool_file"] = str(spool if spool.is_absolute() else base / spool)
-    if cfg["server_url"].startswith("http://") and "localhost" not in cfg["server_url"]:
-        print("AVISO: server_url usa http://; las alertas viajarán sin cifrar.")
+    for url in cfg["server_urls"]:
+        if url.startswith("http://") and "localhost" not in url:
+            print(f"AVISO: {url} usa http://; las alertas viajarán sin cifrar.")
     return cfg
 
 
@@ -144,25 +156,52 @@ def sign(secret, timestamp, body):
 
 
 SPOOL_LOCK = threading.Lock()  # el hilo de latidos y el principal comparten el spool
+URL_LOCK = threading.Lock()    # y también la URL del servidor en uso
+
+
+def _candidate_urls(cfg):
+    """Primero la URL que funcionó la última vez; después las demás, en orden."""
+    with URL_LOCK:
+        current = cfg["server_url"]
+    return [current] + [u for u in cfg["server_urls"] if u != current]
 
 
 def signed_post(cfg, path, payload):
+    """POST firmado. Si no se puede conectar a una URL, prueba la siguiente.
+
+    Solo se cambia de URL ante errores de conexión (rechazada, sin ruta, tiempo
+    de conexión agotado, TLS con IP fuera del certificado). Si el servidor ya
+    recibió la petición (respuesta HTTP o tiempo de lectura agotado), no se
+    prueba otra URL: el error sube y la alerta va al spool, que la reenvía con
+    el mismo nonce (el servidor descarta las repetidas).
+    """
     body = json.dumps(payload, ensure_ascii=False).encode()
-    ts = str(time.time())
-    r = requests.post(
-        f"{cfg['server_url']}{path}",
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "X-Agent-Id": cfg["agent_id"],
-            "X-Timestamp": ts,
-            "X-Signature": sign(cfg["secret"], ts, body),
-        },
-        timeout=10,
-        verify=cfg["verify_tls"],
-    )
-    r.raise_for_status()
-    return r
+    error = None
+    for url in _candidate_urls(cfg):
+        ts = str(time.time())
+        try:
+            r = requests.post(
+                f"{url}{path}",
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Agent-Id": cfg["agent_id"],
+                    "X-Timestamp": ts,
+                    "X-Signature": sign(cfg["secret"], ts, body),
+                },
+                timeout=(cfg["connect_timeout"], 10),
+                verify=cfg["verify_tls"],
+            )
+        except requests.ConnectionError as e:  # incluye ConnectTimeout y SSLError
+            error = e
+            continue
+        r.raise_for_status()
+        with URL_LOCK:
+            if cfg["server_url"] != url:
+                print(f"[red] el servidor responde en {url}; se usará esa URL")
+                cfg["server_url"] = url
+        return r
+    raise error
 
 
 def send_alert(cfg, alert):
