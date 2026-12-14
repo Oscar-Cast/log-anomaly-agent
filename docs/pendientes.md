@@ -32,10 +32,10 @@ Están en `docs/Plantilla_Proyecto_Integrador.docx` (Word, con citas de Zotero) 
 - **Commits propios de cada integrante.** La sección 6.1 pide que *cada integrante implemente 3 funciones con los temas vistos en clase* y que *la autoría se respalde con los commits de Git*. Hoy los 5 commits del repositorio son de una sola cuenta (Oscar-Cast). Fati y Abdel deben hacer commits con su propia cuenta de GitHub. Revisen su configuración con `git config user.name` y `git config user.email`.
 - **La interfaz gráfica no se evalúa.** Dice: *"Programas y algoritmos a nivel de servicios. La interfaz gráfica es opcional y no se evalúa."* El panel ayuda en la demostración, pero la nota sale del servidor, el agente y el protocolo.
 - **Pruebas obligatorias en la tabla de evaluación:**
-  - **Concurrencia:** 3 o más clientes simultáneos. Son las VMs de las tres laptops conectadas a la vez.
+  - **Concurrencia:** 3 o más clientes simultáneos. Son las VMs de las tres laptops conectadas a la vez. **Primera evidencia (13/12/2026):** 3 agentes en línea a la vez y una ráfaga de 22 alertas sin perder latidos: `evidencias/evid_concurrencia_3-agentes_2026-12-13.txt`. Falta repetirla con ataques simultáneos a las tres VMs.
   - **Tolerancia a fallos:** desconectar un cliente a mitad de una operación. Se cubre con el spool y el latido.
   - Cada prueba necesita **evidencia fechada** (capturas o salidas de terminal).
-- **Justificación técnica:** explicar *por qué TCP y no UDP, por qué JSON*, etc.
+- ~~**Justificación técnica:** explicar *por qué TCP y no UDP, por qué JSON*, etc.~~ **Hecho (13/12/2026):** `decisiones.md`, D-14.
 - **Material de diseño que pide y ya existe:** el protocolo, los ejemplos de mensajes reales y el diagrama de arquitectura ya están en `docs/protocolo.md` y en el README. Falta el **pseudocódigo del algoritmo principal**.
 - **Búsqueda exploratoria con marco PCC** (población, concepto, contexto), una cadena de búsqueda en Google Académico, 1 artículo de interés y 3 documentos que sustenten la problemática. El profe quiere que las referencias se gestionen con **Zotero**.
 - **Repositorio:** debe ser público o los profesores deben tener acceso, y el README debe explicar cómo ejecutar el sistema (eso ya está).
