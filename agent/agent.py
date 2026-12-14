@@ -396,24 +396,80 @@ def send_alert(cfg, alert):
         return {}
 
 
+# Códigos 4xx que pueden resolverse solos: no se descarta la alerta, se reintenta.
+# 401: reloj de la VM desfasado o clave en rotación; 408/429: tiempo agotado o saturación.
+REINTENTABLES = (401, 408, 429)
+
+
 def flush_spool(cfg):
+    """Reenvía las alertas guardadas en disco mientras el servidor no estaba disponible.
+
+    Mejoras sobre la versión anterior (cada una resuelve un fallo real):
+      * Una línea dañada del spool ya no bloquea el reenvío: se aparta en
+        <spool>.dañadas y se sigue con las demás.
+      * Si el servidor no responde, se corta al primer fallo y se conserva el resto
+        en su orden original. Antes se probaba cada alerta (con su tiempo de espera)
+        y el candado quedaba tomado, frenando al hilo que lee el log.
+      * Una alerta que el servidor rechaza de forma definitiva (400, 413, 422...) ya
+        no bloquea la cola: se aparta en <spool>.rechazadas, con el código de
+        respuesta, y se sigue con las demás. No se borra, para conservar la evidencia.
+        Los errores que pueden pasar solos (401 por reloj desfasado o clave en
+        rotación, 408, 429 y los 5xx) se reintentan: la alerta se conserva.
+      * Tope de alertas guardadas (spool_max, 1000 por defecto): si se pasa, se
+        descartan las más viejas, para que el archivo no crezca sin límite.
+      * El archivo se reescribe de forma atómica (temporal + reemplazo), así un
+        corte de luz a mitad de la escritura no pierde las alertas pendientes.
+    """
     with SPOOL_LOCK:
         spool = Path(cfg["spool_file"])
         if not spool.exists():
             return
-        pending = [json.loads(l) for l in spool.read_text(encoding="utf-8").splitlines() if l.strip()]
-        if not pending:
-            return
-        remaining = []
-        for alert in pending:
+        pending, dañadas = [], []
+        for linea in spool.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not linea.strip():
+                continue
             try:
-                send_alert(cfg, alert)
+                alerta = json.loads(linea)
+                if not isinstance(alerta, dict):
+                    raise ValueError("no es un objeto JSON")
+                pending.append(alerta)
+            except ValueError:
+                dañadas.append(linea)
+        if dañadas:
+            with open(str(spool) + ".dañadas", "a", encoding="utf-8") as f:
+                f.write("".join(l + "\n" for l in dañadas))
+            print(f"[spool] {len(dañadas)} líneas dañadas apartadas en {spool.name}.dañadas")
+        tope = cfg.get("spool_max", 1000)
+        if len(pending) > tope:
+            print(f"[spool] más de {tope} alertas pendientes: se descartan las {len(pending) - tope} más viejas")
+            pending = pending[-tope:]
+        if not pending and not dañadas:
+            return
+        enviadas, apartadas = 0, 0
+        restantes = list(pending)
+        while restantes:
+            try:
+                send_alert(cfg, restantes[0])
+                enviadas += 1
+                restantes.pop(0)
+            except requests.HTTPError as e:
+                codigo = e.response.status_code if e.response is not None else None
+                if codigo is not None and 400 <= codigo < 500 and codigo not in REINTENTABLES:
+                    alerta = restantes.pop(0)
+                    with open(str(spool) + ".rechazadas", "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"codigo": codigo, "alerta": alerta}, ensure_ascii=False) + "\n")
+                    print(f"[spool] el servidor rechazó una alerta ({codigo}); apartada en {spool.name}.rechazadas")
+                    apartadas += 1
+                else:
+                    break  # 401/408/429 o error 5xx: puede pasar solo, reintentar luego
             except requests.RequestException:
-                remaining.append(alert)
-        spool.write_text("".join(json.dumps(a, ensure_ascii=False) + "\n" for a in remaining),
-                         encoding="utf-8")
-        if len(remaining) < len(pending):
-            print(f"[spool] {len(pending) - len(remaining)} alertas pendientes enviadas")
+                break  # sin conexión: no vale la pena probar las demás ahora
+        tmp = spool.with_suffix(spool.suffix + ".tmp")
+        tmp.write_text("".join(json.dumps(a, ensure_ascii=False) + "\n" for a in restantes),
+                       encoding="utf-8")
+        tmp.replace(spool)
+        if enviadas:
+            print(f"[spool] {enviadas} alertas pendientes enviadas")
 
 
 def deliver(cfg, alert):
