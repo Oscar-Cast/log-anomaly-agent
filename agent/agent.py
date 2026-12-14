@@ -36,6 +36,7 @@ import socket
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 import requests
@@ -76,6 +77,78 @@ RULES = [(re.compile(p, re.I), sev, cat) for p, sev, cat in [
     (r"Failed password|authentication failure|invalid user", "medium", "fuerza bruta"),
 ]]
 SEV_LEVEL = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+# --- Correlación de fuerza bruta por IP (ventana deslizante) -----------------
+# El análisis por línea trata cada "Failed password" por separado: un ataque de
+# fuerza bruta genera una alerta media por CADA intento y satura el panel y la red.
+# Un solo fallo puede ser el usuario legítimo equivocándose; lo que delata un
+# ataque es el PATRÓN: muchos fallos desde la misma IP en poco tiempo.
+# Este rastreador cuenta los intentos fallidos por IP dentro de una ventana de
+# tiempo y, cuando una IP cruza el umbral, emite UNA sola alerta agrupada "high"
+# con el número de intentos, y absorbe las líneas siguientes de esa IP para no
+# repetir. Así el servidor ve el incidente, no cada evento suelto
+# (pendientes #4 y #5 del README).
+FALLO_AUTH = re.compile(r"Failed password|authentication failure|invalid user", re.I)
+IP_EN_LOG = re.compile(r"from\s+(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+
+class RastreadorFuerzaBruta:
+    """Agrupa los intentos de login fallidos por IP en una ventana deslizante.
+
+    Lo usa solo el hilo principal (el bucle que lee el log), así que no necesita
+    candado. Por cada IP guarda una cola con los instantes de sus últimos intentos
+    fallidos; los que se salen de la ventana se descartan, de modo que `len(cola)`
+    es siempre cuántos intentos lleva esa IP en los últimos `ventana` segundos.
+    """
+
+    def __init__(self, ventana_seg, umbral, reaviso_seg):
+        self.ventana = ventana_seg        # ancho de la ventana de tiempo (s)
+        self.umbral = umbral              # intentos para considerarlo fuerza bruta
+        self.reaviso = reaviso_seg        # no repetir el aviso de una IP antes de esto (s)
+        self.intentos = {}                # ip -> deque de timestamps (los recientes)
+        self.ultimo_aviso = {}            # ip -> instante del último aviso emitido
+
+    def registrar(self, line, ahora=None):
+        """Procesa una línea del log y decide qué hacer con ella.
+
+        Devuelve una tupla (suprimir, alerta):
+          * (False, None)  -> no es un login fallido con IP, o la IP aún no llega
+                              al umbral: la línea sigue el flujo normal del agente.
+          * (True, alerta) -> la IP acaba de cruzar el umbral: enviar esta alerta
+                              agrupada en lugar de la línea suelta.
+          * (True, None)   -> la IP ya está en racha y avisamos hace poco: se
+                              absorbe la línea (no se manda nada) para no saturar.
+        """
+        if ahora is None:
+            ahora = time.time()
+        if not FALLO_AUTH.search(line):
+            return (False, None)
+        m = IP_EN_LOG.search(line)
+        if not m:
+            return (False, None)
+        ip = m.group(1)
+
+        cola = self.intentos.setdefault(ip, deque())
+        cola.append(ahora)
+        limite = ahora - self.ventana
+        while cola and cola[0] < limite:   # soltar los intentos que ya no cuentan
+            cola.popleft()
+
+        if len(cola) < self.umbral:        # todavía no parece ataque
+            return (False, None)
+
+        previo = self.ultimo_aviso.get(ip)
+        if previo is not None and ahora - previo < self.reaviso:
+            return (True, None)            # ya avisamos de esta IP hace poco
+        self.ultimo_aviso[ip] = ahora
+        alerta = {
+            "severity": "high",
+            "category": "fuerza bruta",
+            "reason": (f"Fuerza bruta sostenida: {len(cola)} intentos fallidos "
+                       f"desde {ip} en {int(ahora - cola[0])} s "
+                       f"(umbral {self.umbral}/{self.ventana}s)"),
+        }
+        return (True, alerta)
 
 # Catálogo de tipos de alerta del servidor (docs/protocolo.md, sección 4). Llega con
 # la respuesta al latido y se guarda en disco para usarlo aunque el servidor no esté.
@@ -132,6 +205,11 @@ def load_config(path):
     # (1.0) pero dio 5 falsos positivos (sudo normal = "cuenta con privilegios
     # de root"): F1 de la cascada 0.889 contra 0.947 sin la lista.
     cfg.setdefault("llm_catalog", False)
+    # Correlación de fuerza bruta por IP (RastreadorFuerzaBruta). El umbral por
+    # defecto (5) coincide con el ESCALATE_COUNT del servidor.
+    cfg.setdefault("brute_force_window", 60)      # ventana de tiempo (s)
+    cfg.setdefault("brute_force_threshold", 5)    # intentos para considerarlo ataque
+    cfg.setdefault("brute_force_reaviso", 60)     # no repetir el aviso de una IP antes de esto (s)
     # server_urls (lista) o server_url (una sola, formato anterior).
     urls = cfg.get("server_urls") or cfg.get("server_url")
     if not urls:
@@ -464,8 +542,27 @@ def main():
         })
 
 
+    rastreador = RastreadorFuerzaBruta(
+        cfg["brute_force_window"], cfg["brute_force_threshold"], cfg["brute_force_reaviso"])
+
     for line in follow(cfg["log_file"], cfg["poll_seconds"], args.from_start, alerta_manipulacion):
         if not line.strip() or ROUTINE.search(line):
+            continue
+        # Correlación por IP: si una IP supera el umbral de intentos fallidos en la
+        # ventana, se envía UNA alerta agrupada 'high' y se suprime la línea suelta.
+        suprimir, agrupada = rastreador.registrar(line)
+        if agrupada:
+            print(f"[FUERZA BRUTA] {agrupada['reason']}")
+            deliver(cfg, {
+                "nonce": uuid.uuid4().hex,
+                "host": host,
+                "event_time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "severity": agrupada["severity"],
+                "category": agrupada["category"],
+                "reason": agrupada["reason"],
+                "log_line": line,
+            })
+        if suprimir:
             continue
         try:
             verdict = analyze(cfg, line)
