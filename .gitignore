@@ -5,7 +5,7 @@ server/agent_keys.json
 server/alerts.db
 # Config real de cada agente (lleva su secreto)
 agent/config.json
-agent/spool.jsonl
+agent/spool.jsonl*
 agent/catalog.json
 .venv/
 __pycache__/
