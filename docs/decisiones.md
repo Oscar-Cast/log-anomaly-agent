@@ -23,6 +23,7 @@ Resumen:
 | D-12 | Laboratorio: 3 laptops, hotspot y VMs en modo puente | Vigente |
 | D-13 | El catálogo reparte patrones de detección a los agentes | Vigente |
 | D-14 | TCP (con TLS y HTTP) y no UDP; JSON como formato de los mensajes | Vigente |
+| D-15 | El agente agrupa las alertas repetidas antes de enviarlas | Vigente |
 
 ---
 
@@ -134,6 +135,8 @@ Resumen:
   (detalles en `docs/protocolo.md`, sección 3).
 - **Costo.** Los umbrales (5 alertas, 120 s) son una primera estimación; se ajustan con
   `ESCALATE_COUNT` y `ESCALATE_WINDOW` después de las pruebas con la Kali.
+- **Actualización (13/12/2026).** Desde que el agente agrupa las repetidas (D-15), este escalado casi
+  no se activa: queda como red de seguridad.
 
 ## D-11. Interfaz de escritorio con tkinter + ttkbootstrap
 
@@ -221,6 +224,30 @@ Resumen:
     ahorro no vale la pena.
 - **Costo.** Más bytes por mensaje que un formato binario, y un saludo TCP + TLS por petición. Si el
   volumen creciera, el agente podría reutilizar la conexión (`requests.Session`, keep-alive).
+
+## D-15. El agente agrupa las alertas repetidas antes de enviarlas
+
+- **Problema.** El agente analiza línea por línea, así que un ataque genera una alerta por cada línea.
+  En la prueba de concurrencia (`evidencias/evid_concurrencia_3-agentes_2026-12-13.txt`), 5 intentos de
+  login produjeron 22 alertas en 26 s. Eso satura el panel y la red, que es justo parte del problema que
+  plantea el proyecto.
+- **Decisión.** Se agrupa en el propio agente, en dos pasos (PR #5 y #7):
+  1. `RastreadorFuerzaBruta` (Abdel) cuenta los logins fallidos por IP en una ventana deslizante
+     (`brute_force_window`, 60 s). Al llegar a `brute_force_threshold` (5) envía una sola alerta `high`
+     con la IP y el conteo, y absorbe las líneas siguientes de esa IP.
+  2. `Agrupador` (Fatima) recibe todas las alertas, incluida la de arriba. La primera de cada categoría y
+     severidad sale de inmediato; las repetidas dentro de `group_window` (30 s) se cuentan y salen como
+     un solo resumen ("se repitió N veces"), que sube un nivel si fueron 5 o más.
+- **Consecuencia para D-10.** El escalado del servidor (5 alertas iguales del mismo agente en 120 s)
+  **queda casi sin uso**: con el agrupado, el servidor recibe como mucho la primera alerta y un resumen
+  por ventana, y el resumen ya llega con el nivel subido. Se conserva como red de seguridad para
+  agentes con versiones anteriores y para alertas de categorías que el agente no agrupe igual.
+- **Alternativas descartadas.** Agrupar solo en el servidor: no evita el tráfico ni la carga, porque las
+  alertas ya viajaron. Mandar ventanas de N líneas al LLM: más latencia y depende de que el modelo vea
+  el patrón (sigue en las decisiones pendientes).
+- **Costo.** El resumen conserva solo la última línea del log del grupo, y junta en un mismo grupo
+  líneas distintas con la misma categoría y severidad (por ejemplo, ataques desde varias IPs). Un aviso
+  urgente no se retrasa, porque la primera alerta de cada grupo sale de inmediato.
 
 ---
 
