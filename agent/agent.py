@@ -396,6 +396,11 @@ def send_alert(cfg, alert):
         return {}
 
 
+# Códigos 4xx que pueden resolverse solos: no se descarta la alerta, se reintenta.
+# 401: reloj de la VM desfasado o clave en rotación; 408/429: tiempo agotado o saturación.
+REINTENTABLES = (401, 408, 429)
+
+
 def flush_spool(cfg):
     """Reenvía las alertas guardadas en disco mientras el servidor no estaba disponible.
 
@@ -405,8 +410,11 @@ def flush_spool(cfg):
       * Si el servidor no responde, se corta al primer fallo y se conserva el resto
         en su orden original. Antes se probaba cada alerta (con su tiempo de espera)
         y el candado quedaba tomado, frenando al hilo que lee el log.
-      * Una alerta que el servidor rechaza de forma definitiva (error 4xx, salvo
-        408 y 429) se descarta con aviso, para que no bloquee la cola para siempre.
+      * Una alerta que el servidor rechaza de forma definitiva (400, 413, 422...) ya
+        no bloquea la cola: se aparta en <spool>.rechazadas, con el código de
+        respuesta, y se sigue con las demás. No se borra, para conservar la evidencia.
+        Los errores que pueden pasar solos (401 por reloj desfasado o clave en
+        rotación, 408, 429 y los 5xx) se reintentan: la alerta se conserva.
       * Tope de alertas guardadas (spool_max, 1000 por defecto): si se pasa, se
         descartan las más viejas, para que el archivo no crezca sin límite.
       * El archivo se reescribe de forma atómica (temporal + reemplazo), así un
@@ -437,7 +445,7 @@ def flush_spool(cfg):
             pending = pending[-tope:]
         if not pending and not dañadas:
             return
-        enviadas, descartadas = 0, 0
+        enviadas, apartadas = 0, 0
         restantes = list(pending)
         while restantes:
             try:
@@ -446,12 +454,14 @@ def flush_spool(cfg):
                 restantes.pop(0)
             except requests.HTTPError as e:
                 codigo = e.response.status_code if e.response is not None else None
-                if codigo is not None and 400 <= codigo < 500 and codigo not in (408, 429):
-                    print(f"[spool] el servidor rechazó una alerta ({codigo}); se descarta")
-                    descartadas += 1
-                    restantes.pop(0)
+                if codigo is not None and 400 <= codigo < 500 and codigo not in REINTENTABLES:
+                    alerta = restantes.pop(0)
+                    with open(str(spool) + ".rechazadas", "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"codigo": codigo, "alerta": alerta}, ensure_ascii=False) + "\n")
+                    print(f"[spool] el servidor rechazó una alerta ({codigo}); apartada en {spool.name}.rechazadas")
+                    apartadas += 1
                 else:
-                    break  # error del servidor (5xx) o saturado: reintentar luego
+                    break  # 401/408/429 o error 5xx: puede pasar solo, reintentar luego
             except requests.RequestException:
                 break  # sin conexión: no vale la pena probar las demás ahora
         tmp = spool.with_suffix(spool.suffix + ".tmp")
@@ -460,6 +470,7 @@ def flush_spool(cfg):
         tmp.replace(spool)
         if enviadas:
             print(f"[spool] {enviadas} alertas pendientes enviadas")
+
 
 def deliver(cfg, alert):
     try:
