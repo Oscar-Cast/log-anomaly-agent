@@ -43,5 +43,6 @@ Están en `docs/Plantilla_Proyecto_Integrador.docx` (Word, con citas de Zotero) 
 ## 3. Otros pendientes
 
 - ~~**Reglas desde el catálogo.**~~ **Hecho (13/12/2026):** cada tipo puede llevar un patrón y los agentes lo reciben con el latido. Ver `protocolo.md`, sección 4.1.
+- ~~**Agrupar la fuerza bruta por IP.**~~ **Hecho (13/12/2026):** `RastreadorFuerzaBruta` en `agent.py` cuenta los intentos fallidos por IP en una ventana deslizante y emite una sola alerta `high` agrupada al cruzar el umbral, en vez de una `medium` por intento. Cubre el punto 4 de los "Pendientes sugeridos" del README.
 - **Capturas de Wireshark** que muestren las alertas cifradas y el rechazo de alertas falsas desde la Kali.
 - **Probar el sistema completo en la red real**, con las 3 laptops.
