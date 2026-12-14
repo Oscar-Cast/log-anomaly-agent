@@ -21,6 +21,9 @@ Resumen:
 | D-10 | Escala de criticidad de 4 niveles; el servidor decide la final | Vigente |
 | D-11 | Interfaz de escritorio con tkinter + ttkbootstrap | Vigente |
 | D-12 | Laboratorio: 3 laptops, hotspot y VMs en modo puente | Vigente |
+| D-13 | El catálogo reparte patrones de detección a los agentes | Vigente |
+| D-14 | TCP (con TLS y HTTP) y no UDP; JSON como formato de los mensajes | Vigente |
+| D-15 | El agente agrupa las alertas repetidas antes de enviarlas | Vigente |
 
 ---
 
@@ -132,6 +135,8 @@ Resumen:
   (detalles en `docs/protocolo.md`, sección 3).
 - **Costo.** Los umbrales (5 alertas, 120 s) son una primera estimación; se ajustan con
   `ESCALATE_COUNT` y `ESCALATE_WINDOW` después de las pruebas con la Kali.
+- **Actualización (13/12/2026).** Desde que el agente agrupa las repetidas (D-15), este escalado casi
+  no se activa: queda como red de seguridad.
 
 ## D-11. Interfaz de escritorio con tkinter + ttkbootstrap
 
@@ -172,6 +177,77 @@ Resumen:
 - **Costo.** Un patrón mal escrito puede generar falsos positivos en todos los agentes a la vez. Por eso
   el servidor rechaza los que coinciden con una línea vacía. Y como el LLM sigue inventando el texto de
   la categoría, el piso del catálogo solo aplica a lo que detectan las reglas y los patrones.
+
+## D-14. TCP (con TLS y HTTP) y no UDP; JSON como formato de los mensajes
+
+- **Problema.** Hay que elegir el transporte y el formato de los mensajes entre agentes y servidor. Una
+  alerta no puede perderse, llegar alterada ni contarse dos veces, y el servidor tiene que contestar
+  (número de alerta, criticidad final, catálogo). El volumen es bajo: un latido cada 30 s por agente y
+  unas pocas alertas por minuto.
+- **Decisión.** Cada mensaje viaja por esta pila, de abajo hacia arriba:
+  IP (LAN o Tailscale) → **TCP**, puerto 8443 → **TLS** (D-4) → **HTTP/1.1** petición-respuesta →
+  cuerpo **JSON** firmado con HMAC (D-5).
+- **Por qué TCP y no UDP.**
+  - *Entrega confiable y en orden.* TCP retransmite lo que se pierde. Con UDP una alerta perdida
+    desaparece sin que nadie lo note, y habría que reprogramar a mano acuses, reintentos y orden.
+  - *El agente necesita saber si la alerta llegó.* Sobre TCP, la respuesta `201` con el `alert_id` es el
+    acuse de recibo. Si no llega, el agente guarda la alerta en el spool y la reenvía después (D-6).
+    Con UDP no hay respuesta y el agente no sabría cuándo guardar.
+  - *Tamaño.* La respuesta con el catálogo mide ~1.7 KB y el MTU de Tailscale es 1280 bytes. En UDP ese
+    datagrama se fragmentaría, y basta con perder un fragmento para perder el mensaje entero. TCP
+    parte y reensambla solo.
+  - *Cifrado.* TLS corre sobre TCP y lo traen `requests` y `uvicorn`. Para UDP existe DTLS, pero ni la
+    biblioteca estándar de Python ni esas dos lo soportan.
+  - *Red.* Un solo puerto TCP abierto en el servidor. Las conexiones siempre salen del agente, así que el
+    servidor nunca tiene que alcanzar a las VMs (sirve detrás de NAT y del hotspot).
+  - *El costo del saludo no importa aquí.* Cada petición abre una conexión nueva (saludo TCP de 3 pasos
+    + saludo TLS); en el log del servidor se ve un puerto de origen distinto por alerta. Con un latido
+    cada 30 s y pocas alertas, esa latencia es irrelevante frente al análisis con el LLM (segundos).
+  - *Cuándo sí convendría UDP:* datos frecuentes donde perder alguno no importa (métricas, voz, video) o
+    el syslog clásico (514/UDP). Una alerta de seguridad no es ese caso.
+- **Por qué HTTP encima de TCP.** Trae ya los métodos (`POST`, `GET`, `PUT`, `DELETE`) y los códigos de
+  respuesta que usa el protocolo (`201`, `401`, `403`, `409`, `413`, `422`; `docs/protocolo.md`, §2). Así
+  no hay que inventar un protocolo binario propio, y el panel usa la misma API que los agentes.
+- **Por qué JSON.**
+  - Es texto legible: se depura con `curl`, en la consola y en los logs del servidor.
+  - Python lo trae (`json`), y lo usan tanto `requests` como FastAPI.
+  - Es el mismo formato de la salida estructurada del LLM (D-2): el veredicto pasa casi tal cual a la alerta.
+  - Soporta estructuras anidadas: el catálogo es una lista de tipos y el latido lleva datos del agente.
+  - La firma HMAC se calcula sobre los bytes exactos del cuerpo, así que cualquier cambio en tránsito se
+    detecta.
+- **Alternativas descartadas.**
+  - **CSV:** no anida, y las líneas de log traen comas y comillas que romperían los campos. Se queda solo
+    para exportar (D-8).
+  - **XML:** más verboso y sin ventaja aquí.
+  - **Formatos binarios** (MessagePack, Protocol Buffers): más compactos, pero ilegibles a simple vista y
+    piden bibliotecas o esquemas extra. Con mensajes de menos de 2 KB (límite del servidor: 64 KB) el
+    ahorro no vale la pena.
+- **Costo.** Más bytes por mensaje que un formato binario, y un saludo TCP + TLS por petición. Si el
+  volumen creciera, el agente podría reutilizar la conexión (`requests.Session`, keep-alive).
+
+## D-15. El agente agrupa las alertas repetidas antes de enviarlas
+
+- **Problema.** El agente analiza línea por línea, así que un ataque genera una alerta por cada línea.
+  En la prueba de concurrencia (`evidencias/evid_concurrencia_3-agentes_2026-12-13.txt`), 5 intentos de
+  login produjeron 22 alertas en 26 s. Eso satura el panel y la red, que es justo parte del problema que
+  plantea el proyecto.
+- **Decisión.** Se agrupa en el propio agente, en dos pasos (PR #5 y #7):
+  1. `RastreadorFuerzaBruta` (Abdel) cuenta los logins fallidos por IP en una ventana deslizante
+     (`brute_force_window`, 60 s). Al llegar a `brute_force_threshold` (5) envía una sola alerta `high`
+     con la IP y el conteo, y absorbe las líneas siguientes de esa IP.
+  2. `Agrupador` (Fatima) recibe todas las alertas, incluida la de arriba. La primera de cada categoría y
+     severidad sale de inmediato; las repetidas dentro de `group_window` (30 s) se cuentan y salen como
+     un solo resumen ("se repitió N veces"), que sube un nivel si fueron 5 o más.
+- **Consecuencia para D-10.** El escalado del servidor (5 alertas iguales del mismo agente en 120 s)
+  **queda casi sin uso**: con el agrupado, el servidor recibe como mucho la primera alerta y un resumen
+  por ventana, y el resumen ya llega con el nivel subido. Se conserva como red de seguridad para
+  agentes con versiones anteriores y para alertas de categorías que el agente no agrupe igual.
+- **Alternativas descartadas.** Agrupar solo en el servidor: no evita el tráfico ni la carga, porque las
+  alertas ya viajaron. Mandar ventanas de N líneas al LLM: más latencia y depende de que el modelo vea
+  el patrón (sigue en las decisiones pendientes).
+- **Costo.** El resumen conserva solo la última línea del log del grupo, y junta en un mismo grupo
+  líneas distintas con la misma categoría y severidad (por ejemplo, ataques desde varias IPs). Un aviso
+  urgente no se retrasa, porque la primera alerta de cada grupo sale de inmediato.
 
 ---
 

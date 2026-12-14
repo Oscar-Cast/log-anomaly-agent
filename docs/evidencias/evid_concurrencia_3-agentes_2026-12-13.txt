@@ -1,0 +1,83 @@
+=== Prueba de concurrencia: varios agentes conectados al mismo servidor ===
+Sun 13 Dec 2026 20:22:54 CST
+Servidor: server.py en la laptop (https://0.0.0.0:8443). Muestreo de GET /api/agents cada 10 s, 12 muestras.
+
+[20:22:54] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:22:35  fatima-deb2(100.91.132.12) latido 20:22:35  oscar-deb1(100.121.63.19) latido 20:22:33
+[20:23:04] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:22:35  fatima-deb2(100.91.132.12) latido 20:22:35  oscar-deb1(100.121.63.19) latido 20:23:03
+[20:23:14] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:05  fatima-deb2(100.91.132.12) latido 20:23:05  oscar-deb1(100.121.63.19) latido 20:23:03
+[20:23:24] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:05  fatima-deb2(100.91.132.12) latido 20:23:05  oscar-deb1(100.121.63.19) latido 20:23:03
+[20:23:34] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:05  fatima-deb2(100.91.132.12) latido 20:23:05  oscar-deb1(100.121.63.19) latido 20:23:33
+[20:23:44] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:36  fatima-deb2(100.91.132.12) latido 20:23:36  oscar-deb1(100.121.63.19) latido 20:23:33
+[20:23:54] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:36  fatima-deb2(100.91.132.12) latido 20:23:36  oscar-deb1(100.121.63.19) latido 20:23:33
+[20:24:04] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:23:36  fatima-deb2(100.91.132.12) latido 20:23:36  oscar-deb1(100.121.63.19) latido 20:24:03
+[20:24:14] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:24:06  fatima-deb2(100.91.132.12) latido 20:24:07  oscar-deb1(100.121.63.19) latido 20:24:03
+[20:24:24] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:24:06  fatima-deb2(100.91.132.12) latido 20:24:07  oscar-deb1(100.121.63.19) latido 20:24:03
+[20:24:34] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:24:06  fatima-deb2(100.91.132.12) latido 20:24:07  oscar-deb1(100.121.63.19) latido 20:24:33
+[20:24:44] en línea: 3 | fatima-deb1(100.98.137.0) latido 20:24:37  fatima-deb2(100.91.132.12) latido 20:24:37  oscar-deb1(100.121.63.19) latido 20:24:33
+
+Alertas recibidas durante la prueba (20:22:54–20:24:44), por agente:
+  oscar-deb1: 22 alertas (20:23:40–20:24:06)
+
+--- Extracto del log del servidor durante la ráfaga (sin las consultas locales del panel) ---
+Entre las 20:23:39 y las 20:23:56 se hicieron 5 intentos de SSH con un usuario inexistente contra oscar-deb1, desde la
+laptop del servidor. Cada alerta llega en su propia conexión TCP + TLS (puerto de origen distinto).
+20:23:40 [alerta #71] oscar-deb1 medium fuerza bruta: Coincide con patrón sospechoso: Invalid user
+INFO:     100.121.63.19:46776 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:50 [alerta #72] oscar-deb1 low intento de fuerza bruta: acceso no autorizado
+INFO:     100.121.63.19:49320 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:50 [alerta #73] oscar-deb1 medium fuerza bruta: Coincide con patrón sospechoso: authentication failure
+INFO:     100.121.63.19:49328 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:50 [alerta #74] oscar-deb1 medium fuerza bruta: Coincide con patrón sospechoso: Failed password
+INFO:     100.121.63.19:49330 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:50 [alerta #75] oscar-deb1 medium fuerza bruta: Coincide con patrón sospechoso: invalid user
+INFO:     100.121.63.19:49338 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:50 [alerta #76] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Invalid user
+INFO:     100.121.63.19:49350 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:54 [alerta #77] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: authentication failure
+INFO:     100.121.63.19:44134 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:54 [alerta #78] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Failed password
+INFO:     100.121.63.19:44146 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:54 [alerta #79] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: invalid user
+INFO:     100.121.63.19:44150 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:54 [alerta #80] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Invalid user
+INFO:     100.121.63.19:44160 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:58 [alerta #81] oscar-deb1 medium intento de fuerza bruta: acceso no autorizado
+INFO:     100.121.63.19:44174 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:58 [alerta #82] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: authentication failure
+INFO:     100.121.63.19:44190 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:58 [alerta #83] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Failed password
+INFO:     100.121.63.19:44192 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:58 [alerta #84] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: invalid user
+INFO:     100.121.63.19:44204 - "POST /api/alerts HTTP/1.1" 201 Created
+20:23:58 [alerta #85] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Invalid user
+INFO:     100.121.63.19:44206 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:02 [alerta #86] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: authentication failure
+INFO:     100.121.63.19:44218 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:02 [alerta #87] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Failed password
+INFO:     100.121.63.19:44234 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:02 [alerta #88] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: invalid user
+INFO:     100.121.63.19:44240 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:02 [alerta #89] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Invalid user
+INFO:     100.121.63.19:44256 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:06 [alerta #90] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: authentication failure
+INFO:     100.121.63.19:44592 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:06 [alerta #91] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: Failed password
+INFO:     100.121.63.19:44608 - "POST /api/alerts HTTP/1.1" 201 Created
+20:24:06 [alerta #92] oscar-deb1 high (ESCALADA) fuerza bruta: Coincide con patrón sospechoso: invalid user
+INFO:     100.121.63.19:44618 - "POST /api/alerts HTTP/1.1" 201 Created
+
+--- Qué muestra ---
+1. Tres agentes en tres VMs distintas, en dos laptops y conectados por Tailscale, mantuvieron sesión
+   con el mismo servidor durante toda la prueba: "en línea: 3" en las 12 muestras. Cada uno renovó su
+   latido cada ~30 s, de forma independiente (las horas de los latidos se alternan).
+2. Mientras oscar-deb1 enviaba 22 alertas en 26 s (20:23:40–20:24:06), el servidor siguió recibiendo los
+   latidos de fatima-deb1 y fatima-deb2 (20:24:06 y 20:24:07) y el del propio oscar-deb1 (20:24:03),
+   que sale de otro hilo del agente. Ninguna petición fue rechazada: todas respondieron 201.
+3. Las 22 alertas se guardaron con números consecutivos (#71–#92), sin huecos ni duplicados.
+   A partir de la 5.ª repetición, el servidor las escaló a "high" (D-10).
+
+--- Límites de esta prueba ---
+- Las alertas de la ráfaga vienen de un solo agente; los otros dos aportaron latidos. Falta repetirla con
+  ataques simultáneos a las tres VMs (p. ej. el día de la demostración, desde la Kali).
+- Los agentes desplegados aún no traen el agrupado de PR #5 / rama agente-agrupar-alertas: por eso
+  5 intentos de login generaron 22 alertas sueltas. Es la saturación que ese agrupado busca evitar.
