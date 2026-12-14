@@ -1,0 +1,6 @@
+=== Ataque g) leer alertas -> https://100.112.71.14:8443/api/alerts ===
+dom 13 dic 2026 15:11:22 CST
+[*] Respuesta del servidor:
+{"detail":"lectura permitida solo desde el servidor o con X-Admin-Token"}
+--> HTTP=403
+=== fin ataque g) ===
