@@ -134,10 +134,13 @@ y se envían con el primer latido que llegue.
 2. **Evaluación del modelo**: armar un dataset etiquetado de líneas (p. ej. LogHub, o logs reales de la FEI)
    y medir precisión/recall/latencia de 2–3 modelos cuantizados. Esto alimenta la sección de resultados.
 3. **Windows / Event Viewer**: añadir una fuente de eventos (`wevtutil` o `pywin32`) además de archivos de log.
-4. **Contexto por ventana**: en vez de una línea, enviar ventanas de N líneas o agrupar por IP para detectar
-   fuerza bruta (el LLM ve el patrón, no el evento aislado).
-5. ~~**Panel**~~ (`panel_gui.py`) y ~~**escalado**~~ de alertas repetidas: hechos. Falta agrupar las repetidas
-   en un solo incidente (la saturación de alertas es parte del problema planteado).
+4. **Contexto por ventana**: ~~agrupar por IP para detectar fuerza bruta~~ **hecho (13/12/2026):**
+   `RastreadorFuerzaBruta` (`agent.py`) cuenta los intentos fallidos por IP en una ventana deslizante y,
+   al cruzar el umbral, emite una sola alerta `high` agrupada en vez de una `medium` por intento. Falta
+   (opcional): enviar además ventanas de N líneas al LLM para que vea el patrón directamente.
+5. ~~**Panel**~~ (`panel_gui.py`) y ~~**escalado**~~ de alertas repetidas: hechos. Las repetidas de **fuerza
+   bruta** ya se agrupan en origen por IP (ver punto 4); falta agrupar en un solo incidente las demás
+   categorías repetidas (la saturación de alertas es parte del problema planteado).
 6. **Servicio systemd** para el agente y rotación de logs.
 7. **Seguridad**: ~~claves por agente~~ y ~~límite de body~~ hechos (`manage.py add-agent --rotate`);
    falta rate limiting.

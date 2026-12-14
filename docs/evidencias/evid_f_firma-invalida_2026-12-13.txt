@@ -1,0 +1,6 @@
+=== Ataque f) alerta falsa con firma inventada -> https://100.112.71.14:8443/api/alerts ===
+dom 13 dic 2026 15:11:21 CST
+[*] Respuesta del servidor:
+{"detail":"firma inválida"}
+--> HTTP=401
+=== fin ataque f) ===
