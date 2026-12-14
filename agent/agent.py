@@ -79,7 +79,7 @@ RULES = [(re.compile(p, re.I), sev, cat) for p, sev, cat in [
 SEV_LEVEL = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 # --- Correlación de fuerza bruta por IP (ventana deslizante) -----------------
-# El análisis por línea trata cada "Failed password" por separado: un ataque de
+# El análisis por línea trata cada intento fallido por separado: un ataque de
 # fuerza bruta genera una alerta media por CADA intento y satura el panel y la red.
 # Un solo fallo puede ser el usuario legítimo equivocándose; lo que delata un
 # ataque es el PATRÓN: muchos fallos desde la misma IP en poco tiempo.
@@ -88,8 +88,15 @@ SEV_LEVEL = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 # con el número de intentos, y absorbe las líneas siguientes de esa IP para no
 # repetir. Así el servidor ve el incidente, no cada evento suelto
 # (pendientes #4 y #5 del README).
-FALLO_AUTH = re.compile(r"Failed password|authentication failure|invalid user", re.I)
-IP_EN_LOG = re.compile(r"from\s+(\d{1,3}(?:\.\d{1,3}){3})\b")
+#
+# Contamos SOLO la línea canónica de un intento SSH fallido: "Failed password ...
+# from <IP>". sshd la emite UNA vez por intento, exista o no el usuario. Las otras
+# líneas del MISMO intento no se cuentan, para no contar un intento dos o tres veces:
+#   * "Invalid user X from <IP>"  (acompaña al Failed password de un usuario inexistente)
+#   * "pam_unix(...): authentication failure; ... rhost=<IP>"  (de PAM; además trae
+#     rhost= y no "from", así que ni siquiera da la IP por este patrón)
+# Solo IPv4: los ataques de la demo son IPv4; para IPv6 habría que ampliar el regex.
+INTENTO_FALLIDO = re.compile(r"Failed password\b.*\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})\b", re.I)
 
 
 class RastreadorFuerzaBruta:
@@ -99,6 +106,11 @@ class RastreadorFuerzaBruta:
     candado. Por cada IP guarda una cola con los instantes de sus últimos intentos
     fallidos; los que se salen de la ventana se descartan, de modo que `len(cola)`
     es siempre cuántos intentos lleva esa IP en los últimos `ventana` segundos.
+
+    Usa la hora en que el agente LEE la línea (`time.time()`), que en el modo normal
+    (tail -f, tiempo real) coincide con la del evento. Con `--from-start`, en cambio,
+    todas las líneas viejas se leen casi a la vez y se cuentan como simultáneas; ese
+    modo es solo para pruebas, no para vigilar en vivo.
     """
 
     def __init__(self, ventana_seg, umbral, reaviso_seg):
@@ -107,12 +119,26 @@ class RastreadorFuerzaBruta:
         self.reaviso = reaviso_seg        # no repetir el aviso de una IP antes de esto (s)
         self.intentos = {}                # ip -> deque de timestamps (los recientes)
         self.ultimo_aviso = {}            # ip -> instante del último aviso emitido
+        self._ultimo_barrido = 0.0        # para purgar IPs inactivas de vez en cuando
+
+    def _purgar(self, ahora):
+        """Olvida las IPs sin intentos dentro de la ventana, para que los
+        diccionarios no crezcan sin límite en un agente que corre días enteros."""
+        limite = ahora - self.ventana
+        for ip in list(self.intentos):
+            cola = self.intentos[ip]
+            while cola and cola[0] < limite:
+                cola.popleft()
+            if not cola:
+                del self.intentos[ip]
+                self.ultimo_aviso.pop(ip, None)
+        self._ultimo_barrido = ahora
 
     def registrar(self, line, ahora=None):
         """Procesa una línea del log y decide qué hacer con ella.
 
         Devuelve una tupla (suprimir, alerta):
-          * (False, None)  -> no es un login fallido con IP, o la IP aún no llega
+          * (False, None)  -> no es un intento fallido con IP, o la IP aún no llega
                               al umbral: la línea sigue el flujo normal del agente.
           * (True, alerta) -> la IP acaba de cruzar el umbral: enviar esta alerta
                               agrupada en lugar de la línea suelta.
@@ -121,9 +147,9 @@ class RastreadorFuerzaBruta:
         """
         if ahora is None:
             ahora = time.time()
-        if not FALLO_AUTH.search(line):
-            return (False, None)
-        m = IP_EN_LOG.search(line)
+        if ahora - self._ultimo_barrido >= self.ventana:
+            self._purgar(ahora)            # limpieza periódica barata (1 vez por ventana)
+        m = INTENTO_FALLIDO.search(line)
         if not m:
             return (False, None)
         ip = m.group(1)

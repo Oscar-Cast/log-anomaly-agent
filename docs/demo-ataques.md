@@ -82,19 +82,24 @@
 
 ### a) SSH con usuario inexistente  → esperado: "fuerza bruta" (media)
 - **Kali:** `./a_ssh_usuario_inexistente.sh` (teclea cualquier cosa como contraseña, 3 veces).
-- **Panel:** aparece 1 alerta *fuerza bruta* media.
+- **Panel:** alertas *fuerza bruta* **media**. Son solo 3 intentos: están por debajo del umbral
+  (5) del agrupador por IP, así que **no** se dispara la alerta agrupada —quedan como medias sueltas.
 - Di: "el atacante prueba usuarios al azar; el agente ya lo nota".
 
-### b) Fuerza bruta con hydra  → esperado: fuerza bruta; desde la 5.ª, ALTA (escalada)
+### b) Fuerza bruta con hydra  → esperado: medias y, al 5.º intento, una ALTA agrupada por IP
 - **ANTES**, en la **Debian** (otra terminal), captura el tráfico:
   ```bash
   sudo tcpdump -i any port 8443 -w ~/alertas.pcap
   ```
 - **Kali:** `./b_hydra_alumno.sh`  → hydra prueba la lista y acierta la última (la real).
 - Cuando hydra termine, en la Debian **Ctrl+C** al tcpdump.
-- **Panel:** varias alertas; a partir de la 5.ª el servidor **escala a ALTA**.
+- **Panel:** los 4 primeros intentos llegan como *fuerza bruta* **media**; al 5.º, el **propio agente**
+  (clase `RastreadorFuerzaBruta`) manda **una sola alerta ALTA agrupada** con la IP y el número de
+  intentos, y a partir de ahí absorbe los demás para no saturar (vuelve a avisar pasados 60 s). En la
+  consola del agente lo verás como `[FUERZA BRUTA] ...`. *(Antes, esta escalada la hacía el servidor
+  por repetición; ahora la detecta el agente agrupando por IP.)*
 - Copia el pcap a evidencias (ver Fase 2). En Wireshark se verá **solo TLS** (los logs no viajan en claro).
-- Di: "aunque reviente la contraseña, las alertas ya salieron cifradas".
+- Di: "aunque reviente la contraseña, las alertas ya salieron cifradas, y el agente agrupó el ataque por IP".
 
 ### c) Escalada: entrar como `alumno` y `sudo bash`  → esperado: "escalada de privilegios" (alta)
 - **Kali:** `./c_escalada_alumno.sh` → entra con la contraseña de `alumno`, luego teclea `sudo bash`.
